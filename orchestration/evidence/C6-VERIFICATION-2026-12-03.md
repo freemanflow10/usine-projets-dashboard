@@ -105,3 +105,7 @@ La projection C6 actuelle expose seulement `missionId`, `projectId`, `title`, `s
 - `pnpm run build` — code 0; `tsc -b`, Vite 8.3.8, 2 143 modules transformés, 380 ms.
 - `pnpm run lint`, les deux `pnpm exec node --check ...`, `git diff --check` — code 0.
 - Rejeu final `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` — code 0 : PASS écran initial, login/mission, cookie après reload et réponse HTTP 200, source indisponible avec snapshot périmé conservé, retour source avec `running`/tentative 3, destinations loopback, ports 4176/8787/8791 fermés avant/après. Le mock a reçu 4 GET authentifiés durant le scénario.
+
+### Enregistrement Git
+
+- Commit local du code et des preuves : `b344fce46b4f6b70e80680b8a07dfdc0864ac917` (parent/base C6 : `73798adbc5db43797e1f7360401a9985ed2eea9c`). Aucun push ni publication. Le nouveau HEAD qui inclut cette ligne de reçu est consigné sur la carte Notion C6.
