@@ -14,13 +14,13 @@ Gestionnaire de paquets : **pnpm uniquement**.
 
 - `src/types/factory.ts` — contrat de données (source de vérité).
 - `src/data/mockFactoryState.ts` — données initiales + coordonnées 3D (§5).
-- `src/hooks/useFactoryState.ts` — accès à l'état + polling `/api/factory-state`.
+- `src/hooks/useFactoryState.ts` — accès à l'état et aux missions + polling des API.
 - `src/components/dashboard/` — indicateurs globaux et liste des stations.
 - `src/components/hud/` — cartes et fiches d’atelier, fiche de station.
 - `src/components/scene/` — composants Three.js conservés dans le dépôt,
   non montés par le tableau de bord global.
 - `server/` — exemple d'endpoint Node (hors build) : connecteurs
-  Notion / RecrutMatch / Healthchecks + `POST /api/dock/approve` par token.
+  Notion / RecrutMatch / Healthchecks et relais local vers le runtime.
 
 ## Développer
 
@@ -35,14 +35,33 @@ pnpm preview      # http://localhost:4177
 
 Le dashboard démarre en **Maquette**. Pour le basculer en **En direct** :
 
-1. Démarrer l'API : `node server/factoryState.ts` (Node ≥ 22.6 lit le TS natif).
+1. Démarrer l'API : `node --env-file=.env.local server/factoryState.ts` (Node ≥ 22.6 lit le TS natif).
 2. Configurer le front avec l'URL de l'API :
-   `VITE_FACTORY_API_BASE=http://localhost:8787 pnpm dev`.
+   `VITE_FACTORY_API_BASE=http://127.0.0.1:8787 pnpm dev`.
 
 Le badge passe à **En direct** dès le premier `GET /api/factory-state` réussi,
 à **Hors ligne** en cas de coupure (les données retombent sur le mock sans
-planter la scène). Le feu vert du quai appelle `POST /api/dock/approve`
-avec un token Bearer — variable d'environnement, jamais en dur dans le front.
+planter la scène). Le feu vert du quai reste une simulation locale, limitée à
+l'origine exacte configurée pour le serveur et à son écoute sur `127.0.0.1`.
+
+### Missions du runner (local uniquement)
+
+La liste des missions passe par le serveur Node local. Le navigateur n'appelle
+jamais directement le runtime et ne reçoit pas son jeton. L'API runtime reste
+désactivée par défaut; quand elle est activée, configure les mêmes jeton et
+projets autorisés côté runtime, puis côté serveur du cockpit :
+
+- `AGENT_RUNTIME_COCKPIT_READ_ENABLED=true`, un jeton aléatoire et
+  `AGENT_RUNTIME_COCKPIT_PROJECT_IDS` dans l'environnement du runtime.
+- `FACTORY_MISSIONS_READ_ENABLED=true`, le même jeton,
+  `FACTORY_MISSIONS_ALLOWED_ORIGINS` avec les origines localhost exactes, et
+  `FACTORY_HOST=127.0.0.1` dans l'environnement du serveur du cockpit.
+
+Le relais ne renvoie que titre, projet, rôle, état, fournisseur, nombre de
+tentatives, niveau de revue et date de mise à jour. Il ne transmet ni prompt,
+résultat, message d'erreur, session, usage ou chemin local. La publication
+statique GitHub Pages reste en mode maquette; ne configure pas
+`VITE_FACTORY_API_BASE` avec l'URL d'un service public pour exposer les missions.
 
 Fichier modèle : `.env.example` (copier vers `.env.local`).
 

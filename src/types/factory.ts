@@ -69,3 +69,24 @@ export interface FactoryState {
   stations: Station[];
   flows: ConveyorFlow[];
 }
+
+export type MissionStatus =
+  | "preparing"
+  | "queued"
+  | "running"
+  | "retrying"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface FactoryMissionSummary {
+  missionId: string;
+  projectId: string;
+  title: string;
+  role: "plan" | "execute" | "review";
+  status: MissionStatus;
+  provider: string;
+  attemptCount: number;
+  reviewLevel: "none" | "light" | "cross" | "full";
+  updatedAt: string;
+}

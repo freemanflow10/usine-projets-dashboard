@@ -2,13 +2,12 @@
 // Si VITE_FACTORY_API_BASE est vide (hors-ligne, GitHub Pages), le dashboard
 // reste en mode MAQUETTE ; sinon il poll le backend et bascule en LIVE / HORS LIGNE.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FactoryState, Status, Station } from "../types/factory";
+import type { FactoryMissionSummary, FactoryState, MissionStatus, Status, Station } from "../types/factory";
 import { mockFactoryState } from "../data/mockFactoryState";
 
 export type ConnectionStatus = "live" | "offline" | "mock";
 
 const API_BASE = (import.meta.env.VITE_FACTORY_API_BASE as string | undefined)?.trim() || "";
-const APPROVE_TOKEN = (import.meta.env.VITE_APPROVE_TOKEN as string | undefined)?.trim() || "";
 const FALLBACK_POLL_MS = 30_000;
 const rawPoll = Number(import.meta.env.VITE_FACTORY_POLL_MS ?? FALLBACK_POLL_MS);
 const POLL_MS = Number.isFinite(rawPoll) && rawPoll > 0 ? rawPoll : FALLBACK_POLL_MS;
@@ -16,11 +15,55 @@ const POLL_MS = Number.isFinite(rawPoll) && rawPoll > 0 ? rawPoll : FALLBACK_POL
 export interface FactoryController {
   state: FactoryState;
   connection: ConnectionStatus;
+  missions: FactoryMissionSummary[];
+  missionConnection: ConnectionStatus;
   approveDock: () => void;
   resetDemo: () => void;
 }
 
 const VALID_STATUS: readonly Status[] = ["ok", "warn", "bad", "idle"];
+const VALID_MISSION_STATUS: readonly MissionStatus[] = [
+  "preparing", "queued", "running", "retrying", "succeeded", "failed", "cancelled",
+];
+
+function parseMissions(payload: unknown): FactoryMissionSummary[] {
+  if (typeof payload !== "object" || payload === null || !("missions" in payload) || !Array.isArray(payload.missions)) {
+    throw new Error("Réponse de missions invalide");
+  }
+  return payload.missions.map((value: unknown) => {
+    if (typeof value !== "object" || value === null) throw new Error("Mission invalide");
+    const item = value as Record<string, unknown>;
+    const reviewLevels = ["none", "light", "cross", "full"] as const;
+    if (
+      typeof item.missionId !== "string"
+      || typeof item.projectId !== "string"
+      || typeof item.title !== "string"
+      || (item.role !== "plan" && item.role !== "execute" && item.role !== "review")
+      || typeof item.status !== "string"
+      || !(VALID_MISSION_STATUS as readonly string[]).includes(item.status)
+      || typeof item.provider !== "string"
+      || !Number.isSafeInteger(item.attemptCount)
+      || (item.attemptCount as number) < 0
+      || typeof item.reviewLevel !== "string"
+      || !(reviewLevels as readonly string[]).includes(item.reviewLevel)
+      || typeof item.updatedAt !== "string"
+      || !Number.isFinite(Date.parse(item.updatedAt))
+    ) {
+      throw new Error("Mission invalide");
+    }
+    return {
+      missionId: item.missionId,
+      projectId: item.projectId,
+      title: item.title,
+      role: item.role,
+      status: item.status as MissionStatus,
+      provider: item.provider,
+      attemptCount: item.attemptCount as number,
+      reviewLevel: item.reviewLevel as FactoryMissionSummary["reviewLevel"],
+      updatedAt: item.updatedAt,
+    };
+  });
+}
 
 // Garde les statuts reçus du serveur contre toute valeur inattendue.
 function toStatus(value: unknown, fallback: Status = "idle"): Status {
@@ -50,8 +93,14 @@ export function useFactoryState(): FactoryController {
   const [connection, setConnection] = useState<ConnectionStatus>(
     API_BASE ? "offline" : "mock",
   );
+  const [missions, setMissions] = useState<FactoryMissionSummary[]>([]);
+  const [missionConnection, setMissionConnection] = useState<ConnectionStatus>(
+    API_BASE ? "offline" : "mock",
+  );
   const lastLive = useRef<FactoryState | null>(null);
+  const lastMissions = useRef<FactoryMissionSummary[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const missionAbortRef = useRef<AbortController | null>(null);
 
   const poll = useCallback(async () => {
     if (!API_BASE) return;
@@ -83,17 +132,47 @@ export function useFactoryState(): FactoryController {
     }
   }, []);
 
+  const pollMissions = useCallback(async () => {
+    if (!API_BASE) return;
+    missionAbortRef.current?.abort();
+    const ac = new AbortController();
+    missionAbortRef.current = ac;
+    try {
+      const response = await fetch(`${API_BASE}/api/missions?limit=8`, {
+        headers: { Accept: "application/json" },
+        signal: ac.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const current = parseMissions(await response.json());
+      lastMissions.current = current;
+      setMissions(current);
+      setMissionConnection("live");
+    } catch (error) {
+      if ((error as Error).name === "AbortError") return;
+      setMissionConnection("offline");
+      setMissions(lastMissions.current);
+    }
+  }, []);
+
   useEffect(() => {
     if (!API_BASE) return;
-    void poll();
-    const id = window.setInterval(() => void poll(), POLL_MS);
+    const initialPoll = window.setTimeout(() => {
+      void poll();
+      void pollMissions();
+    }, 0);
+    const id = window.setInterval(() => {
+      void poll();
+      void pollMissions();
+    }, POLL_MS);
     return () => {
+      window.clearTimeout(initialPoll);
       window.clearInterval(id);
       abortRef.current?.abort();
+      missionAbortRef.current?.abort();
     };
-  }, [poll]);
+  }, [poll, pollMissions]);
 
-  // « Feu vert » du quai : optimiste local, puis POST /api/dock/approve (token d'env).
+  // « Feu vert » du quai : démonstration locale, validée par l'origine côté serveur.
   const approveDock = useCallback(() => {
     setState((s) => ({
       ...s,
@@ -109,14 +188,13 @@ export function useFactoryState(): FactoryController {
           : st,
       ),
     }));
-    if (!API_BASE || !APPROVE_TOKEN) return;
+    if (!API_BASE) return;
     void (async () => {
       try {
         const res = await fetch(`${API_BASE}/api/dock/approve`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${APPROVE_TOKEN}`,
           },
           body: JSON.stringify({ stationId: "quai" }),
         });
@@ -140,5 +218,5 @@ export function useFactoryState(): FactoryController {
     }
   }, [poll]);
 
-  return { state, connection, approveDock, resetDemo };
+  return { state, connection, missions, missionConnection, approveDock, resetDemo };
 }

@@ -7,6 +7,7 @@ import StationPanel from "./components/dashboard/StationPanel";
 import TopBar from "./components/hud/TopBar";
 import WorkshopPanel from "./components/hud/WorkshopPanel";
 import StationDrawer from "./components/hud/StationDrawer";
+import MissionPanel from "./components/dashboard/MissionPanel";
 
 function reduceMotionInit(): boolean {
   return (
@@ -22,7 +23,7 @@ function focusTrigger(selector: string): void {
 }
 
 export default function App(): ReactElement {
-  const { state, connection, approveDock, resetDemo } = useFactoryState();
+  const { state, connection, missions, missionConnection, approveDock, resetDemo } = useFactoryState();
   const [selectedId, setSelectedId] = useState<StationId | null>(null);
   const [openWorkshop, setOpenWorkshop] = useState<WorkshopId | null>(null);
   const [isPaused, setIsPaused] = useState(false);
@@ -103,6 +104,8 @@ export default function App(): ReactElement {
           isPaused={isPaused}
           reduced={reduced}
         />
+
+        <MissionPanel missions={missions} connection={missionConnection} />
 
         <div className="mt-8 grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start">
           <WorkshopPanel
