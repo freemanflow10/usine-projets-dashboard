@@ -13,7 +13,7 @@ Le dashboard demande un secret local aléatoire (32 à 256 octets). Le serveur v
 - Cockpit, correctif `c71aa9fa2835db1a3a317a9939c152d557aea5f6`, basé sur `e7e85585fa7f0227f0e7a6cf85e8ba79541985e4` : `pnpm test:server` 3/3, `pnpm run lint`, `pnpm run build` et `git diff --check` réussis.
 - Runtime, SHA `3823dfb188330d300dab03ec257a7793c4aaa1b6` : `pnpm run build` réussi; `pnpm test` 685 réussis, 52 ignorés sur 737; API cockpit 11/11; filtre SQLite avant curseur 1/1.
 - Reçus et sorties utiles : [C6-VERIFICATION-2026-12-03.md](evidence/C6-VERIFICATION-2026-12-03.md). L’empreinte SHA-256 du patch source testé y est consignée.
-- Preuve navigateur locale ajoutée le 2026-12-03 : Chrome a ouvert la session synthétique sur `localhost:4176`, affiché la réponse du runtime mock via le gateway `localhost:8787`, puis retrouvé la même session et mission après rechargement. Runner reproductible : [run-c6-browser-proof.mjs](evidence/run-c6-browser-proof.mjs); runtime mock : [c6-runtime-mock.mjs](evidence/c6-runtime-mock.mjs). Le reçu distingue la preuve navigateur de la vérification des attributs HttpOnly côté serveur.
+- Preuve navigateur locale automatisée le 2026-12-03 : runner Chrome/CDP vérifie écran non authentifié, login, réponse 200 et mission synthétique, attributs du cookie via l'API DevTools, envoi du cookie après rechargement, destinations loopback et fermeture des ports. Vite reçoit un `envDir` vide et un cache temporaires pour exclure `.env.local`. Runner : [run-c6-browser-proof.mjs](evidence/run-c6-browser-proof.mjs); runtime mock : [c6-runtime-mock.mjs](evidence/c6-runtime-mock.mjs); résultats dans le reçu.
 
 ## État de publication
 

@@ -56,24 +56,25 @@ Les contrôles ont utilisé un faux runtime local. Aucun appel à staging ou pro
 
 ## Preuve navigateur locale — 2026-12-03
 
-Rejeu réalisé sur le commit applicatif `e174336ed3e5332538341c4e60acb16cf5dfa8e6` dans le worktree C6. Le runner reproductible est `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs`; il démarre le cockpit Vite sur `localhost:4176`, le gateway sur `localhost:8787` et un runtime factice sur `127.0.0.1:8791`. Le runner crée en mémoire un mot de passe de test et un Bearer aléatoires, passe aux processus enfants un environnement réduit à `HOME`, `PATH`, `TMPDIR` et ces valeurs synthétiques, et ne journalise pas le Bearer. Aucun `.env.local` n'est lu par ce runner et aucun endpoint distant n'est configuré.
+Rejeu réalisé sur la base applicative `76f424488a831d026a0e3a80c0a1b8caec182d19` dans le worktree C6. Le runner `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` automatise Chrome headless via le protocole DevTools intégré à Node; aucune dépendance supplémentaire n'a été installée. Il démarre Vite sur `localhost:4176`, le gateway sur `localhost:8787` et le runtime factice sur `127.0.0.1:8791`.
 
-Observations dans Chrome réel :
+Le mot de passe et le Bearer sont générés aléatoirement en mémoire à chaque exécution; aucune valeur n'est imprimée ou enregistrée. Les enfants gateway/runtime reçoivent uniquement `HOME`, `PATH`, `TMPDIR` et les paramètres synthétiques. Avant Vite, le runner retire les variables `VITE_*` héritées et ne définit que la base API localhost et le délai de polling. Vite reçoit un `envDir` temporaire vérifié vide et un `cacheDir` dans ce même répertoire; il ne charge donc pas le `.env.local` du dépôt. Chrome utilise un profil temporaire distinct, le réseau d'arrière-plan est désactivé et des règles DNS refusent les hôtes externes. Le runner vérifie que les requêtes réseau de la page ne ciblent que `localhost` ou `127.0.0.1`.
 
-1. Avant connexion, l'écran présente le formulaire « Secret de lecture du cockpit » et aucune mission synthétique.
-2. Après saisie du mot de passe éphémère affiché par le runner, l'écran passe à « Lecture en direct » et montre exactement la mission `Synthetic browser proof mission` (`projectId: c6-proof`, `missionId: 123e4567-e89b-12d3-a456-426614174000`).
-3. Après rechargement complet de `http://localhost:4176/`, le même état authentifié et la même mission sont de nouveau visibles. Le runtime factice a journalisé des requêtes `authenticated GET /v1/missions`; cela atteste que le gateway a transmis son Bearer synthétique et répondu au poll du cockpit.
+Assertions observées par Chrome/CDP :
 
-La preuve combine le navigateur et les contrôles serveur déjà exécutés : `src/hooks/useFactoryState.ts` envoie les requêtes avec `credentials: "include"` (lignes 146 et 178); `server/missionSessions.ts` émet `__Host-FactoryMissionSession` avec `Secure; HttpOnly; SameSite=Strict`, `Path=/` et sans `Domain` (ligne 124); le test serveur précédent a vérifié ces attributs ainsi que login/logout et CORS. La survie au rechargement confirme fonctionnellement que Chrome a conservé et renvoyé la session. Le contenu d'un cookie HttpOnly n'est pas lisible depuis JavaScript de page; l'outil navigateur n'a pas fourni de lecture directe de son panneau de stockage. Aucune valeur de mot de passe ou de jeton temporaire n'est conservée dans ce reçu.
+1. L'écran initial contient « Secret de lecture du cockpit » et n'affiche pas la mission mock.
+2. Le login avec le mot de passe synthétique ouvre « Lecture en direct » et affiche `Synthetic browser proof mission` dans le projet `c6-proof`.
+3. Chrome reçoit HTTP 200 sur `/api/missions?limit=8`; le corps backend contient l'UUID `123e4567-e89b-12d3-a456-426614174000`, le titre et le projet synthétiques attendus.
+4. L'API Chrome `Network.getAllCookies` rapporte `__Host-FactoryMissionSession`, domaine host-only `localhost`, `Path=/`, `Secure=true`, `HttpOnly=true`, `SameSite=Strict`. Après rechargement, la même mission et l'état « Lecture en direct » restent visibles; les en-têtes réseau montrent le cookie joint à la requête `/api/missions?limit=8` et sa réponse est HTTP 200.
+5. Le mock rapporte `2 authenticated GET /v1/missions request(s)`; les assertions de destinations réseau externes passent.
+6. Le runner confirme les ports 4176, 8787 et 8791 fermés avant son démarrage et après le nettoyage complet.
 
-Commandes de cette vérification :
+Sorties et codes :
 
-- `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` — le runner a affiché `READY frontend=http://localhost:4176 gateway=http://localhost:8787 runtime-mock=http://127.0.0.1:8791`; arrêt manuel par Ctrl+C, code 130 côté terminal.
-- Sortie mock observée : `synthetic runtime: authenticated GET /v1/missions received` (répétée pendant le polling); le mock renvoie HTTP 200 et le document synthétique ci-dessus.
-- Vérification après arrêt : ports TCP 4176, 8787 et 8791 fermés.
+- `pnpm exec node --check orchestration/evidence/run-c6-browser-proof.mjs` et `pnpm exec node --check orchestration/evidence/c6-runtime-mock.mjs` — code 0.
+- `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` — code 0; sorties : `PASS ports 4176, 8787, 8791 fermés avant démarrage`, `PASS écran initial non authentifié, sans mission`, `PASS login synthétique et mission mock visible`, `PASS cookie __Host- Secure/HttpOnly/SameSite=Strict; cookie renvoyé après reload; réponse gateway 200 avec mission synthétique`, mock `2 authenticated GET /v1/missions request(s)`, `PASS ports 4176, 8787, 8791 fermés après arrêt`, `PASS preuve navigateur C6 complète`.
 - `pnpm run lint` — code 0, `$ oxlint` sans erreur.
-- `pnpm test:server` — code 0 : 3 tests passés, 0 échec, 0 ignoré, durée 176 ms.
-- `pnpm exec node --check orchestration/evidence/c6-runtime-mock.mjs` et `pnpm exec node --check orchestration/evidence/run-c6-browser-proof.mjs` — code 0 tous deux.
-- `git diff --check` avant staging, puis `git diff --cached --check` incluant les deux nouveaux scripts — code 0, aucune sortie d'erreur.
+- `pnpm test:server` — code 0 : 3 passés, 0 échec, 0 ignoré; durée 161.519958 ms.
+- `git diff --check` et `git diff --cached --check` — code 0, aucune sortie d'erreur.
 
-Limite : cette preuve établit le parcours local Chrome avec données synthétiques, pas un comportement de production, une disponibilité externe ou une isolation contre un logiciel malveillant exécuté sous le même compte utilisateur.
+Le parcours normal automatisé sort avec le code 0. Le gestionnaire de SIGINT/SIGTERM nettoie les services puis laisse respectivement 130/143 comme code de sortie; aucun signal manuel n'a été nécessaire pendant le rejeu vert. Limite : preuve locale avec Chrome et données synthétiques; elle n'établit ni comportement de production ni disponibilité externe.

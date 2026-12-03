@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 
 const token = process.env.C6_PROOF_RUNTIME_TOKEN;
+let authenticatedRequests = 0;
 if (!token || token.length < 32) {
   throw new Error("C6_PROOF_RUNTIME_TOKEN must be a synthetic token of at least 32 characters.");
 }
@@ -23,7 +24,7 @@ const server = createServer((request, response) => {
     return;
   }
 
-  process.stdout.write("synthetic runtime: authenticated GET /v1/missions received\n");
+  authenticatedRequests += 1;
   response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify({
     cockpitContractVersion: 1,
@@ -46,5 +47,8 @@ server.listen(8791, "127.0.0.1", () => {
 });
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => server.close(() => process.exit(0)));
+  process.on(signal, () => server.close(() => {
+    process.stdout.write(`synthetic runtime: ${authenticatedRequests} authenticated GET /v1/missions request(s)\n`);
+    process.exit(0);
+  }));
 }
