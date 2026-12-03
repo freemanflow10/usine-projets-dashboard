@@ -66,6 +66,7 @@ function launch(label, args, extraEnvironment = {}) {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  child.c6Label = label;
   child.stdout.setEncoding("utf8");
   if (label === "runtime-mock") {
     child.stdout.on("data", (value) => process.stdout.write(`[${label}] ${value}`));
@@ -102,23 +103,31 @@ async function waitFor(url, label) {
 }
 
 async function stopChild(child) {
-  if (child.pid === undefined) return;
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   try {
     process.kill(-child.pid, "SIGTERM");
   } catch {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    child.kill("SIGTERM");
   }
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  await Promise.race([
-    new Promise((resolveExit) => child.once("exit", resolveExit)),
-    delay(3_000).then(() => {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    }),
-  ]);
+  const waitForExit = (timeoutMs) => new Promise((resolveExit) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolveExit(false);
+    }, timeoutMs);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolveExit(true);
+    };
+    child.once("exit", onExit);
+    if (child.exitCode !== null || child.signalCode !== null) onExit();
+  });
+  if (await waitForExit(3_000)) return;
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch (error) {
+    if (error.code !== "ESRCH") child.kill("SIGKILL");
+  }
+  assert(await waitForExit(2_000), `${child.c6Label} launcher process did not exit after SIGKILL.`);
 }
 
 function createCdpClient(socket, sessionId) {
@@ -225,37 +234,69 @@ async function waitForPageText(page, text, expectPresent = true, timeoutMs = 12_
   throw new Error(`Texte navigateur ${expectPresent ? "absent" : "toujours présent"}: ${text}; extrait=${body.slice(0, 400)}`);
 }
 
+function waitForCdpEvent(page, method, timeoutMs = 12_000) {
+  return new Promise((resolveEvent, rejectEvent) => {
+    const timeout = setTimeout(() => {
+      unsubscribe();
+      rejectEvent(new Error(`Événement CDP non reçu: ${method}.`));
+    }, timeoutMs);
+    const unsubscribe = page.onEvent((message) => {
+      if (message.method !== method) return;
+      clearTimeout(timeout);
+      unsubscribe();
+      resolveEvent(message.params);
+    });
+  });
+}
+
 async function runBrowserAssertions() {
   const { page, browser, targetId } = await openBrowserTarget();
   const requestsById = new Map();
   const missionResponses = [];
   const completedRequests = new Set();
-  const cookieHeaders = [];
+  const cookieHeaders = new Map();
   const pageUrls = new Set();
+  let defaultExecutionContextId;
+  let executionContextEpoch = 0;
   page.onEvent((message) => {
+    if (message.method === "Runtime.executionContextsCleared") {
+      defaultExecutionContextId = undefined;
+      executionContextEpoch += 1;
+    }
+    if (message.method === "Runtime.executionContextCreated" && message.params.context.auxData?.isDefault) {
+      defaultExecutionContextId = message.params.context.id;
+      executionContextEpoch += 1;
+    }
     if (message.method === "Network.requestWillBeSent") {
       const { requestId, request } = message.params;
-      requestsById.set(requestId, request.url);
+      requestsById.set(requestId, { url: request.url, timestamp: message.params.timestamp });
       pageUrls.add(request.url);
     }
     if (message.method === "Network.responseReceived") {
       const { response } = message.params;
       if (response.url.includes("/api/missions?limit=8")) {
-        missionResponses.push({ requestId: message.params.requestId, status: response.status });
+        missionResponses.push({
+          requestId: message.params.requestId,
+          status: response.status,
+          timestamp: message.params.timestamp,
+        });
       }
       pageUrls.add(response.url);
     }
     if (message.method === "Network.loadingFinished") completedRequests.add(message.params.requestId);
     if (message.method === "Network.requestWillBeSentExtraInfo") {
-      const url = requestsById.get(message.params.requestId) ?? "";
       const cookie = message.params.headers?.Cookie ?? message.params.headers?.cookie ?? "";
-      if (url.includes("/api/missions?limit=8") && cookie) cookieHeaders.push(cookie);
+      if (cookie) cookieHeaders.set(message.params.requestId, cookie);
     }
   });
   await page.send("Page.enable");
   await page.send("Runtime.enable");
   await page.send("Network.enable");
-  await page.send("Page.navigate", { url: "http://localhost:4176/" });
+  const initialLoadPromise = waitForCdpEvent(page, "Page.loadEventFired");
+  const initialNavigation = await page.send("Page.navigate", { url: "http://localhost:4176/" });
+  assert(!initialNavigation.errorText, `Navigation initiale échouée: ${initialNavigation.errorText}`);
+  await initialLoadPromise;
+  await waitForCondition(() => defaultExecutionContextId !== undefined, "Contexte JavaScript initial stable");
 
   const lockedBody = await waitForPageText(page, "Secret de lecture du cockpit");
   assert(!lockedBody.includes("Synthetic browser proof mission"), "La mission est visible avant authentification.");
@@ -289,14 +330,27 @@ async function runBrowserAssertions() {
     `Attributs cookie inattendus: secure=${cookie.secure}, httpOnly=${cookie.httpOnly}, sameSite=${cookie.sameSite}, path=${cookie.path}`);
   assert(cookie.domain === "localhost", `Cookie pas host-only localhost: domain=${cookie.domain}`);
 
-  missionResponses.length = 0;
-  completedRequests.clear();
-  cookieHeaders.length = 0;
+  const previousRequestIds = new Set(requestsById.keys());
+  const previousContextEpoch = executionContextEpoch;
+  const reloadLoadPromise = waitForCdpEvent(page, "Page.loadEventFired");
   await page.send("Page.reload", { ignoreCache: true });
+  const reloadLoad = await reloadLoadPromise;
+  await waitForCondition(() => (
+    defaultExecutionContextId !== undefined && executionContextEpoch > previousContextEpoch
+  ), "Nouveau contexte JavaScript après reload");
   const reloadedBody = await waitForPageText(page, "Synthetic browser proof mission");
   assert(reloadedBody.includes("Lecture en direct"), "Après reload, la lecture n'est pas authentifiée.");
-  await waitForCondition(() => missionResponses.some(({ status }) => status === 200), "Réponse 200 du gateway après reload");
-  const missionResponse = missionResponses.find(({ status }) => status === 200);
+  let missionResponse;
+  await waitForCondition(() => {
+    missionResponse = missionResponses.find(({ requestId, status, timestamp }) => (
+      status === 200
+      && !previousRequestIds.has(requestId)
+      && timestamp > reloadLoad.timestamp
+      && requestsById.get(requestId)?.timestamp > reloadLoad.timestamp
+      && cookieHeaders.has(requestId)
+    ));
+    return missionResponse !== undefined;
+  }, "GET missions post-reload avec cookie et réponse 200");
   await waitForCondition(() => completedRequests.has(missionResponse.requestId), "Corps complet de la réponse gateway");
   const response = await page.send("Network.getResponseBody", { requestId: missionResponse.requestId });
   const responseText = response.base64Encoded ? Buffer.from(response.body, "base64").toString("utf8") : response.body;
@@ -304,8 +358,8 @@ async function runBrowserAssertions() {
   assert(responseJson.missions?.some((task) => task.missionId === "123e4567-e89b-12d3-a456-426614174000"
     && task.title === "Synthetic browser proof mission" && task.projectId === "c6-proof"),
   "La réponse backend n'a pas fourni l'identifiant, le titre et le projet synthétiques attendus.");
-  await waitForCondition(() => cookieHeaders.length > 0, "Cookie envoyé par Chrome après reload");
-  assert(cookieHeaders.some((value) => value.includes("__Host-FactoryMissionSession=")),
+  const cookieHeader = cookieHeaders.get(missionResponse.requestId);
+  assert(cookieHeader?.includes("__Host-FactoryMissionSession="),
     "Le navigateur n'a pas joint le cookie de session à la requête du gateway après reload.");
   process.stdout.write("PASS cookie __Host- Secure/HttpOnly/SameSite=Strict; cookie renvoyé après reload; réponse gateway 200 avec mission synthétique\n");
 
@@ -391,7 +445,12 @@ try {
 } finally {
   if (browserSocket && browserSocket.readyState === WebSocket.OPEN) browserSocket.close();
   if (viteServer) await viteServer.close().catch((error) => { failure ??= error; });
-  await Promise.all(children.map(stopChild));
+  for (const child of children) {
+    await stopChild(child).catch((error) => {
+      process.stderr.write(`FAIL cleanup ${child.c6Label}: ${error instanceof Error ? error.message : String(error)}\n`);
+      failure ??= error;
+    });
+  }
   await restoreViteEnvironment();
   await assertPortsClosed("après arrêt").catch((error) => { failure ??= error; });
   if (profileRoot) await rm(profileRoot, { recursive: true, force: true });

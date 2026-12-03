@@ -69,10 +69,12 @@ Assertions observées par Chrome/CDP :
 5. Le mock rapporte `2 authenticated GET /v1/missions request(s)`; les assertions de destinations réseau externes passent.
 6. Le runner confirme les ports 4176, 8787 et 8791 fermés avant son démarrage et après le nettoyage complet.
 
+La course observée par la revue (`Inspected target navigated or closed`) venait d'une évaluation lancée pendant le remplacement du contexte de page lors du reload. Le runner attend désormais `Page.loadEventFired`, puis la création d'un nouveau contexte JavaScript par `Runtime.executionContextCreated`, avant toute évaluation. Les erreurs CDP ne sont pas ignorées. La réponse et l'en-tête Cookie sont corrélés par le même `requestId`; la requête doit avoir commencé après le timestamp de chargement, finir en HTTP 200 et contenir le cookie attendu. Le corps de cette même réponse est ensuite vérifié pour la mission synthétique.
+
 Sorties et codes :
 
 - `pnpm exec node --check orchestration/evidence/run-c6-browser-proof.mjs` et `pnpm exec node --check orchestration/evidence/c6-runtime-mock.mjs` — code 0.
-- `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` — code 0; sorties : `PASS ports 4176, 8787, 8791 fermés avant démarrage`, `PASS écran initial non authentifié, sans mission`, `PASS login synthétique et mission mock visible`, `PASS cookie __Host- Secure/HttpOnly/SameSite=Strict; cookie renvoyé après reload; réponse gateway 200 avec mission synthétique`, mock `2 authenticated GET /v1/missions request(s)`, `PASS ports 4176, 8787, 8791 fermés après arrêt`, `PASS preuve navigateur C6 complète`.
+- `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` — trois exécutions consécutives, chacune code 0; chacune a produit les sorties PASS écran initial, login/mission, cookie lié au GET post-reload et réponse 200, ports fermés avant/après, puis `PASS preuve navigateur C6 complète`. Le mock a compté deux GET authentifiés par exécution. Après chaque run, `ps -axo pid,command` n'a trouvé aucun Chrome C6 portant le chemin de profil temporaire.
 - `pnpm run lint` — code 0, `$ oxlint` sans erreur.
 - `pnpm test:server` — code 0 : 3 passés, 0 échec, 0 ignoré; durée 161.519958 ms.
 - `git diff --check` et `git diff --cached --check` — code 0, aucune sortie d'erreur.
