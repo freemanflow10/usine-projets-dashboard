@@ -10,7 +10,7 @@ Le dashboard demande un secret local aléatoire (32 à 256 octets). Le serveur v
 
 ## Vérifications récentes
 
-- Cockpit, commit source basé sur `e7e85585fa7f0227f0e7a6cf85e8ba79541985e4` : `pnpm test:server` 3/3, `pnpm run lint`, `pnpm run build` et `git diff --check` réussis.
+- Cockpit, correctif `c71aa9fa2835db1a3a317a9939c152d557aea5f6`, basé sur `e7e85585fa7f0227f0e7a6cf85e8ba79541985e4` : `pnpm test:server` 3/3, `pnpm run lint`, `pnpm run build` et `git diff --check` réussis.
 - Runtime, SHA `3823dfb188330d300dab03ec257a7793c4aaa1b6` : `pnpm run build` réussi; `pnpm test` 685 réussis, 52 ignorés sur 737; API cockpit 11/11; filtre SQLite avant curseur 1/1.
 - Reçus et sorties utiles : [C6-VERIFICATION-2026-12-03.md](evidence/C6-VERIFICATION-2026-12-03.md). L’empreinte SHA-256 du patch source testé y est consignée.
 

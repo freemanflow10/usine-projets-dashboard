@@ -4,7 +4,7 @@ Date : 2026-12-03 (Europe/Paris)
 
 ## Révisions examinées
 
-- Cockpit : arbre testé sur la branche `codex/c6-cockpit-ui`, parent `e7e85585fa7f0227f0e7a6cf85e8ba79541985e4`.
+- Cockpit : code testé puis commité sur `codex/c6-cockpit-ui` en `c71aa9fa2835db1a3a317a9939c152d557aea5f6`; parent `e7e85585fa7f0227f0e7a6cf85e8ba79541985e4`.
 - Empreinte SHA-256 du patch source (fichiers applicatifs, configuration et tests, avant ajout de ce reçu) :
   `bbc3fdc9b8ec6e9ee0d55231913026ef1bde1afc98781208e9417058f61fbb36`.
 - Runtime : SHA `3823dfb188330d300dab03ec257a7793c4aaa1b6`, branche `codex/c6-secure-readonly-gateway`.
