@@ -14,6 +14,8 @@ Le dashboard demande un secret local aléatoire (32 à 256 octets). Le serveur v
 - Runtime, SHA `3823dfb188330d300dab03ec257a7793c4aaa1b6` : `pnpm run build` réussi; `pnpm test` 685 réussis, 52 ignorés sur 737; API cockpit 11/11; filtre SQLite avant curseur 1/1.
 - Reçus et sorties utiles : [C6-VERIFICATION-2026-12-03.md](evidence/C6-VERIFICATION-2026-12-03.md). L’empreinte SHA-256 du patch source testé y est consignée.
 - Preuve navigateur locale automatisée le 2026-12-03 : runner Chrome/CDP vérifie écran non authentifié, login, réponse 200 et mission synthétique, attributs du cookie via l'API DevTools, envoi du cookie après rechargement, destinations loopback et fermeture des ports. Vite reçoit un `envDir` vide et un cache temporaires pour exclure `.env.local`. Runner : [run-c6-browser-proof.mjs](evidence/run-c6-browser-proof.mjs); runtime mock : [c6-runtime-mock.mjs](evidence/c6-runtime-mock.mjs); résultats dans le reçu.
+- Fraîcheur C6 : la date `generatedAt` de la réponse catalogue est affichée; lors d'une réponse indisponible, le dernier snapshot reste marqué potentiellement périmé, puis se rafraîchit au retour de la source. Le statut `retrying` et le compteur sont visibles. La preuve navigateur synthétique couvre aussi l'indisponibilité 503 et le retour en ligne.
+- Limite de contrat : C4 v1 et la projection C6 ne fournissent pas d'URL/référence de preuve autorisée; aucune navigation projet → preuve n'est fabriquée. Les détails d'événement `task.interrupted` ne sont pas projetés par l'API C6 actuelle. Voir le reçu pour la dépendance C4 versionnée requise.
 
 ## État de publication
 

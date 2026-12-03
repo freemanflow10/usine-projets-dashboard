@@ -7,6 +7,7 @@ import type { FactoryMissionSummary, MissionStatus } from "../../types/factory";
 interface MissionPanelProps {
   missions: FactoryMissionSummary[];
   connection: MissionConnectionStatus;
+  catalogGeneratedAt: string | null;
   onAuthenticate: (password: string) => Promise<boolean>;
   onLogout: () => Promise<void>;
 }
@@ -15,7 +16,7 @@ const STATUS_META: Record<MissionStatus, { label: string; style: string }> = {
   preparing: { label: "Préparation", style: "border-factory-cyan/25 bg-factory-cyan/10 text-factory-cyan" },
   queued: { label: "En file", style: "border-factory-warn/25 bg-factory-warn/10 text-factory-warn" },
   running: { label: "En cours", style: "border-factory-cyan/25 bg-factory-cyan/10 text-factory-cyan" },
-  retrying: { label: "Nouvel essai", style: "border-factory-warn/25 bg-factory-warn/10 text-factory-warn" },
+  retrying: { label: "Nouvelle tentative", style: "border-factory-warn/25 bg-factory-warn/10 text-factory-warn" },
   succeeded: { label: "Terminée", style: "border-factory-ok/25 bg-factory-ok/10 text-factory-ok" },
   failed: { label: "Échec", style: "border-factory-bad/25 bg-factory-bad/10 text-factory-bad" },
   cancelled: { label: "Annulée", style: "border-white/10 bg-white/[0.035] text-factory-mut" },
@@ -29,7 +30,7 @@ function formatUpdatedAt(value: string): string {
 
 function connectionLabel(connection: MissionConnectionStatus): string {
   if (connection === "live") return "Lecture en direct";
-  if (connection === "offline") return "Runner indisponible";
+  if (connection === "offline") return "Source indisponible";
   if (connection === "locked") return "Accès verrouillé";
   return "Maquette";
 }
@@ -43,7 +44,7 @@ function connectionIcon(connection: MissionConnectionStatus): ReactElement {
   }
 }
 
-export default function MissionPanel({ missions, connection, onAuthenticate, onLogout }: MissionPanelProps): ReactElement {
+export default function MissionPanel({ missions, connection, catalogGeneratedAt, onAuthenticate, onLogout }: MissionPanelProps): ReactElement {
   const [loginError, setLoginError] = useState(false);
   const runningCount = missions.filter((mission) => mission.status === "running").length;
 
@@ -94,6 +95,22 @@ export default function MissionPanel({ missions, connection, onAuthenticate, onL
         </div>
       ) : null}
 
+      {connection === "offline" ? (
+        <p role="status" aria-live="polite" className="mt-3 rounded-lg border border-factory-warn/20 bg-factory-warn/5 px-3 py-2 text-xs text-factory-warn">
+          {catalogGeneratedAt ? (
+            <>
+              Source indisponible. Les données de la dernière lecture sont conservées et peuvent être périmées. Dernière réponse catalogue générée le{" "}
+              <time data-testid="catalog-generated-at" dateTime={catalogGeneratedAt}>{formatUpdatedAt(catalogGeneratedAt)}</time>.
+            </>
+          ) : "Source indisponible. Aucun catalogue valide reçu pendant cette session."}
+        </p>
+      ) : catalogGeneratedAt ? (
+        <p className="mt-3 text-xs text-factory-mut">
+          Réponse catalogue générée le{" "}
+          <time data-testid="catalog-generated-at" dateTime={catalogGeneratedAt}>{formatUpdatedAt(catalogGeneratedAt)}</time>
+        </p>
+      ) : null}
+
       {connection === "locked" ? (
         <form onSubmit={handleLogin} className="mt-4 rounded-xl border border-factory-line px-4 py-4">
           <label htmlFor="mission-read-password" className="block text-sm font-medium text-white">
@@ -129,7 +146,7 @@ export default function MissionPanel({ missions, connection, onAuthenticate, onL
           {connection === "live"
             ? "Aucune mission dans les projets autorisés."
             : connection === "offline"
-              ? "La passerelle locale du runner ne répond pas."
+              ? "Aucune mission reçue avant l’indisponibilité de la source."
               : "Connectez le serveur local pour afficher les missions du runner."}
         </p>
       ) : (

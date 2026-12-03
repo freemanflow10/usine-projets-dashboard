@@ -234,6 +234,15 @@ async function waitForPageText(page, text, expectPresent = true, timeoutMs = 12_
   throw new Error(`Texte navigateur ${expectPresent ? "absent" : "toujours présent"}: ${text}; extrait=${body.slice(0, 400)}`);
 }
 
+async function setSyntheticRuntimeState(state) {
+  const response = await fetch("http://127.0.0.1:8791/__test/control", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(state),
+  });
+  assert(response.ok, `Commande de fixture runtime refusée: HTTP ${response.status}`);
+}
+
 function waitForCdpEvent(page, method, timeoutMs = 12_000) {
   return new Promise((resolveEvent, rejectEvent) => {
     const timeout = setTimeout(() => {
@@ -321,6 +330,8 @@ async function runBrowserAssertions() {
   const liveBody = await waitForPageText(page, "Synthetic browser proof mission");
   assert(liveBody.includes("Lecture en direct"), "L'écran n'indique pas une lecture authentifiée.");
   assert(liveBody.includes("c6-proof"), "La mission mock affichée n'a pas le projet attendu.");
+  assert(liveBody.includes("Nouvelle tentative") && liveBody.includes("Tentative 2"),
+    "L'état synthétique retrying et son compteur ne sont pas visibles.");
   process.stdout.write("PASS login synthétique et mission mock visible\n");
 
   const cookieResult = await page.send("Network.getAllCookies");
@@ -358,10 +369,28 @@ async function runBrowserAssertions() {
   assert(responseJson.missions?.some((task) => task.missionId === "123e4567-e89b-12d3-a456-426614174000"
     && task.title === "Synthetic browser proof mission" && task.projectId === "c6-proof"),
   "La réponse backend n'a pas fourni l'identifiant, le titre et le projet synthétiques attendus.");
+  const reloadedGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
+  assert(responseJson.generatedAt === reloadedGeneratedAt && Number.isFinite(Date.parse(reloadedGeneratedAt)),
+    "La date visible ne correspond pas au generatedAt de la réponse catalogue.");
   const cookieHeader = cookieHeaders.get(missionResponse.requestId);
   assert(cookieHeader?.includes("__Host-FactoryMissionSession="),
     "Le navigateur n'a pas joint le cookie de session à la requête du gateway après reload.");
   process.stdout.write("PASS cookie __Host- Secure/HttpOnly/SameSite=Strict; cookie renvoyé après reload; réponse gateway 200 avec mission synthétique\n");
+
+  await setSyntheticRuntimeState({ available: false });
+  const staleBody = await waitForPageText(page, "Les données de la dernière lecture sont conservées et peuvent être périmées.");
+  assert(staleBody.includes("Synthetic browser proof mission"), "Les données de la dernière lecture ne sont pas conservées hors ligne.");
+  const staleGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
+  assert(staleGeneratedAt === reloadedGeneratedAt, "L'indisponibilité a remplacé le timestamp de la dernière lecture valide.");
+  process.stdout.write("PASS source indisponible: mission conservée et marquée potentiellement périmée\n");
+
+  await setSyntheticRuntimeState({ available: true, status: "running", attemptCount: 3 });
+  const recoveredBody = await waitForPageText(page, "Tentative 3");
+  assert(recoveredBody.includes("Lecture en direct"), "Le cockpit n'est pas revenu en direct après la reprise du mock.");
+  assert(!recoveredBody.includes("peuvent être périmées"), "L'indication de péremption n'a pas été retirée après une nouvelle lecture.");
+  const recoveredGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
+  assert(Date.parse(recoveredGeneratedAt) > Date.parse(staleGeneratedAt), "Le timestamp du catalogue n'a pas progressé après la reprise.");
+  process.stdout.write("PASS retour de la source: état retrying remplacé par running, tentative 3\n");
 
   const externalRequests = [...pageUrls].filter((value) => {
     const host = new URL(value).hostname;

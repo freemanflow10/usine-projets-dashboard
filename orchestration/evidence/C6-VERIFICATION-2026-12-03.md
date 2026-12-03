@@ -80,3 +80,28 @@ Sorties et codes :
 - `git diff --check` et `git diff --cached --check` — code 0, aucune sortie d'erreur.
 
 Le parcours normal automatisé sort avec le code 0. Le gestionnaire de SIGINT/SIGTERM nettoie les services puis laisse respectivement 130/143 comme code de sortie; aucun signal manuel n'a été nécessaire pendant le rejeu vert. Limite : preuve locale avec Chrome et données synthétiques; elle n'établit ni comportement de production ni disponibilité externe.
+
+## Fraîcheur, disponibilité et reprise affichée — C6
+
+Base C6 examinée : `73798adbc5db43797e1f7360401a9985ed2eea9c`. Contrat C4 lu en lecture seule depuis `agent-architecture` à `e8170c8f15c1407150a42acab3f31c85fa675ebb`; son worktree était propre et aucun fichier C4 n'a été modifié.
+
+### Contrat et limite projet → preuve
+
+Le contrat C4 v1 autorise des champs de tâche tels que `deliverableCommit` et `reviewFiles` sous réserve des permissions du client. Il sépare le résultat (`get_result`), exclut les chemins locaux du résumé et précise que les permissions du futur cockpit restent à définir. Les événements (`events[]`, `lastReliableEvent`) sont la source du type d'événement de transition; le statut seul ne prouve pas sa cause.
+
+La projection C6 actuelle expose seulement `missionId`, `projectId`, `title`, `status`, `provider`, `attemptCount`, `reviewLevel` et `updatedAt`, ainsi que l'enveloppe `generatedAt`. Elle n'expose aucun événement, commit livrable, fichier de revue, résultat ni URL de preuve. L'accès C6 est une session générale par mot de passe, sans autorisation par projet ou référence d'artefact. `projectId` reste donc un identifiant textuel. Aucun lien projet → preuve sûr et vérifié n'est disponible dans ces sources; en construire un élargirait les données exposées et inventerait la destination. Il faut d'abord une extension contractuelle C4 versionnée qui définit une référence de preuve sûre, sa résolution vers une destination canonique et les règles d'autorisation par projet/artefact. Cette navigation reste bloquée à cette dépendance.
+
+### Comportement livré et prouvé
+
+- Le client valide puis conserve le `generatedAt` renvoyé par le gateway. Il l'affiche comme date de génération de la **réponse catalogue du gateway**. Ce champ est établi par `server/runtimeMissions.ts` au moment de la réponse; il n'atteste pas l'heure de génération interne du catalogue source.
+- Sur réponse source indisponible ou expiration du poll, le client conserve le dernier catalogue valide, marque les données comme potentiellement périmées et garde visible son horodatage. Le délai par requête vaut 80 % de l'intervalle de polling, plafonné à 10 s; l'annulation d'une ancienne requête par un poll plus récent n'est pas prise pour une panne. À la prochaine réponse valide, le catalogue, l'horodatage et l'état de connexion se rafraîchissent. Un 401 ou logout efface les données et le timestamp.
+- Le statut runtime `retrying` s'affiche « Nouvelle tentative » avec son compteur et `updatedAt`. Le mock C6 a exercé `retrying` puis `running` après une période de source indisponible. Cela prouve l'affichage du statut et le rafraîchissement du lecteur; cela ne prouve pas l'événement `task.interrupted` ni sa causalité, car l'API C6 actuelle ne projette pas `events[]`/`lastReliableEvent`.
+- Chrome a exercé login, réponse valide, reload/session cookie, erreur upstream 503, conservation/stale visible et retour du mock en état `running` avec compteur mis à jour. Les fixtures et commandes restent sur loopback.
+
+### Contrôles de cette extension
+
+- `pnpm exec node --test tests/missionCatalogState.test.ts` — code 0 : 3 passés, durée 92.2545 ms.
+- `pnpm test:server` — code 0 : 3 passés, 0 échec, 0 ignoré; durée 158.016959 ms.
+- `pnpm run build` — code 0; `tsc -b`, Vite 8.3.8, 2 143 modules transformés, 380 ms.
+- `pnpm run lint`, les deux `pnpm exec node --check ...`, `git diff --check` — code 0.
+- Rejeu final `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` — code 0 : PASS écran initial, login/mission, cookie après reload et réponse HTTP 200, source indisponible avec snapshot périmé conservé, retour source avec `running`/tentative 3, destinations loopback, ports 4176/8787/8791 fermés avant/après. Le mock a reçu 4 GET authentifiés durant le scénario.

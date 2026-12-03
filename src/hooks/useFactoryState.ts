@@ -1,12 +1,18 @@
 // Accès à l'état de l'usine (§6) : mock par défaut, puis polling /api/factory-state.
 // Si VITE_FACTORY_API_BASE est vide (hors-ligne, GitHub Pages), le dashboard
 // reste en mode MAQUETTE ; sinon il poll le backend et bascule en LIVE / HORS LIGNE.
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { FactoryMissionSummary, FactoryState, MissionStatus, Status, Station } from "../types/factory";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import type { FactoryMissionSummary, FactoryState, Status, Station } from "../types/factory";
 import { mockFactoryState } from "../data/mockFactoryState";
+import {
+  initialMissionCatalogState,
+  parseMissionCatalog,
+  reduceMissionCatalogState,
+} from "./missionCatalogState";
+import type { MissionConnectionStatus } from "./missionCatalogState";
 
 export type ConnectionStatus = "live" | "offline" | "mock";
-export type MissionConnectionStatus = ConnectionStatus | "locked";
+export type { MissionConnectionStatus } from "./missionCatalogState";
 
 const API_BASE = (import.meta.env.VITE_FACTORY_API_BASE as string | undefined)?.trim() || "";
 const FALLBACK_POLL_MS = 30_000;
@@ -18,6 +24,7 @@ export interface FactoryController {
   connection: ConnectionStatus;
   missions: FactoryMissionSummary[];
   missionConnection: MissionConnectionStatus;
+  catalogGeneratedAt: string | null;
   authenticateMissions: (password: string) => Promise<boolean>;
   logoutMissions: () => Promise<void>;
   approveDock: () => void;
@@ -25,48 +32,6 @@ export interface FactoryController {
 }
 
 const VALID_STATUS: readonly Status[] = ["ok", "warn", "bad", "idle"];
-const VALID_MISSION_STATUS: readonly MissionStatus[] = [
-  "preparing", "queued", "running", "retrying", "succeeded", "failed", "cancelled",
-];
-
-function parseMissions(payload: unknown): FactoryMissionSummary[] {
-  if (typeof payload !== "object" || payload === null || !("missions" in payload) || !Array.isArray(payload.missions)) {
-    throw new Error("Réponse de missions invalide");
-  }
-  return payload.missions.map((value: unknown) => {
-    if (typeof value !== "object" || value === null) throw new Error("Mission invalide");
-    const item = value as Record<string, unknown>;
-    const reviewLevels = ["none", "light", "cross", "full"] as const;
-    if (
-      typeof item.missionId !== "string"
-      || typeof item.projectId !== "string"
-      || typeof item.title !== "string"
-      || (item.role !== "plan" && item.role !== "execute" && item.role !== "review")
-      || typeof item.status !== "string"
-      || !(VALID_MISSION_STATUS as readonly string[]).includes(item.status)
-      || typeof item.provider !== "string"
-      || !Number.isSafeInteger(item.attemptCount)
-      || (item.attemptCount as number) < 0
-      || typeof item.reviewLevel !== "string"
-      || !(reviewLevels as readonly string[]).includes(item.reviewLevel)
-      || typeof item.updatedAt !== "string"
-      || !Number.isFinite(Date.parse(item.updatedAt))
-    ) {
-      throw new Error("Mission invalide");
-    }
-    return {
-      missionId: item.missionId,
-      projectId: item.projectId,
-      title: item.title,
-      role: item.role,
-      status: item.status as MissionStatus,
-      provider: item.provider,
-      attemptCount: item.attemptCount as number,
-      reviewLevel: item.reviewLevel as FactoryMissionSummary["reviewLevel"],
-      updatedAt: item.updatedAt,
-    };
-  });
-}
 
 // Garde les statuts reçus du serveur contre toute valeur inattendue.
 function toStatus(value: unknown, fallback: Status = "idle"): Status {
@@ -96,12 +61,11 @@ export function useFactoryState(): FactoryController {
   const [connection, setConnection] = useState<ConnectionStatus>(
     API_BASE ? "offline" : "mock",
   );
-  const [missions, setMissions] = useState<FactoryMissionSummary[]>([]);
-  const [missionConnection, setMissionConnection] = useState<MissionConnectionStatus>(
-    API_BASE ? "offline" : "mock",
+  const [missionCatalog, dispatchMissionCatalog] = useReducer(
+    reduceMissionCatalogState,
+    initialMissionCatalogState(API_BASE ? "offline" : "mock"),
   );
   const lastLive = useRef<FactoryState | null>(null);
-  const lastMissions = useRef<FactoryMissionSummary[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const missionAbortRef = useRef<AbortController | null>(null);
 
@@ -140,6 +104,10 @@ export function useFactoryState(): FactoryController {
     missionAbortRef.current?.abort();
     const ac = new AbortController();
     missionAbortRef.current = ac;
+    const timeoutMs = Math.min(10_000, Math.max(250, POLL_MS * 0.8));
+    const timeout = window.setTimeout(() => {
+      ac.abort(new DOMException("La lecture du catalogue a expiré.", "TimeoutError"));
+    }, timeoutMs);
     try {
       const response = await fetch(`${API_BASE}/api/missions?limit=8`, {
         headers: { Accept: "application/json" },
@@ -147,22 +115,19 @@ export function useFactoryState(): FactoryController {
         signal: ac.signal,
       });
       if (response.status === 401) {
-        lastMissions.current = [];
-        setMissions([]);
-        setMissionConnection("locked");
+        dispatchMissionCatalog({ type: "locked" });
         return false;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const current = parseMissions(await response.json());
-      lastMissions.current = current;
-      setMissions(current);
-      setMissionConnection("live");
+      const snapshot = parseMissionCatalog(await response.json());
+      dispatchMissionCatalog({ type: "received", snapshot });
       return true;
     } catch (error) {
-      if ((error as Error).name === "AbortError") return false;
-      setMissionConnection("offline");
-      setMissions(lastMissions.current);
+      if ((error as Error).name === "AbortError" && ac.signal.reason?.name !== "TimeoutError") return false;
+      dispatchMissionCatalog({ type: "sourceUnavailable" });
       return false;
+    } finally {
+      window.clearTimeout(timeout);
     }
   }, []);
 
@@ -181,7 +146,7 @@ export function useFactoryState(): FactoryController {
       if (!response.ok) return false;
       return await pollMissions();
     } catch {
-      setMissionConnection("offline");
+      dispatchMissionCatalog({ type: "sourceUnavailable" });
       return false;
     }
   }, [pollMissions]);
@@ -194,9 +159,7 @@ export function useFactoryState(): FactoryController {
         credentials: "include",
       }).catch(() => undefined);
     } finally {
-      lastMissions.current = [];
-      setMissions([]);
-      setMissionConnection("locked");
+      dispatchMissionCatalog({ type: "locked" });
     }
   }, []);
 
@@ -267,8 +230,9 @@ export function useFactoryState(): FactoryController {
   return {
     state,
     connection,
-    missions,
-    missionConnection,
+    missions: missionCatalog.missions,
+    missionConnection: missionCatalog.connection,
+    catalogGeneratedAt: missionCatalog.generatedAt,
     authenticateMissions,
     logoutMissions,
     approveDock,

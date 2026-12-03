@@ -28,6 +28,7 @@ export default function App(): ReactElement {
     connection,
     missions,
     missionConnection,
+    catalogGeneratedAt,
     authenticateMissions,
     logoutMissions,
     approveDock,
@@ -117,6 +118,7 @@ export default function App(): ReactElement {
         <MissionPanel
           missions={missions}
           connection={missionConnection}
+        catalogGeneratedAt={catalogGeneratedAt}
           onAuthenticate={authenticateMissions}
           onLogout={logoutMissions}
         />
