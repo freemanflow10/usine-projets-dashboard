@@ -154,3 +154,12 @@ Le gateway avait également passé sa suite complète au commit `c10f6e2f1797f7d
 Empreinte SHA-256 du patch v2 du cockpit (11 fichiers applicatifs/tests/runner entre `8fbd0f85584de866e56826ddf2fc7b6eab481e29` et `2643535a236a099bfff54a5f50406ae0d7d14a0d`) : `ca4e9506a5e2a742f227ee32d544fd4640371009af0ef5d26916af75a1f4a018`.
 
 Rejeu final après intégration du HEAD `2643535a236a099bfff54a5f50406ae0d7d14a0d` : `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` code 0; toutes assertions login, session post-reload, v2, interruption/reprise, preuve, stale/recovery, trois largeurs et ports fermés PASS. Le contrôle TypeScript strict ciblé et `pnpm test:server` ont aussi été relancés après le refactor final et sont verts.
+
+### Porte de revue indépendante
+
+Demandes enregistrées le 2026-12-03, toutes deux arrêtées avant revue du code par la limite hebdomadaire Claude (« You've hit your weekly limit · resets 9pm (Europe/Paris) »); il n'y a pas de verdict ni de constat de code :
+
+- Gateway : `2026-12-03-codex-c6-gateway-v2-project-scoped-recovery-an-c10f6e2`, base `3823dfb188330d300dab03ec257a7793c4aaa1b6`, head `c10f6e2f1797f7d1502f71ca84900d9d7c105db5`.
+- Cockpit : `2026-12-03-codex-c6-cockpit-v2-recovery-events-and-proof--94591d1`, base `8fbd0f85584de866e56826ddf2fc7b6eab481e29`, head `94591d1d4a55a1387e812ffa2521e6b4587886b6`.
+
+C6 reste **En cours** jusqu'à l'obtention et au traitement de revues indépendantes avec verdict sur les deux commits. Aucune soumission, publication, PR ou fusion n'a été tentée.

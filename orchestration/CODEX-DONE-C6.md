@@ -20,4 +20,4 @@ Le dashboard demande un secret local aléatoire (32 à 256 octets). Le serveur v
 
 ## État de publication
 
-Les deux branches sont locales et attendent une revue formelle indépendante du nouveau HEAD. Aucun push, PR ni déploiement n’a été effectué. L'allowlist de projet est commune aux détenteurs du Bearer runtime et ne remplace pas une identité/ACL multi-utilisateur. Garder `.env.local` en mode privé; la protection du dashboard ne constitue pas une isolation contre un logiciel malveillant exécuté avec le même compte utilisateur.
+Les deux branches sont locales. Les demandes de revue formelle des SHAs `c10f6e2f1797f7d1502f71ca84900d9d7c105db5` et `94591d1d4a55a1387e812ffa2521e6b4587886b6` ont échoué avant verdict, car Claude a atteint sa limite hebdomadaire; C6 reste En cours. Aucun push, PR ni déploiement n’a été effectué. L'allowlist de projet est commune aux détenteurs du Bearer runtime et ne remplace pas une identité/ACL multi-utilisateur. Garder `.env.local` en mode privé; la protection du dashboard ne constitue pas une isolation contre un logiciel malveillant exécuté avec le même compte utilisateur.
