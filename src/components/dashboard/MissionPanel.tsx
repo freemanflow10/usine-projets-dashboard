@@ -216,7 +216,9 @@ function MissionEvidencePanel({ missionId, state }: { missionId: string; state: 
   return (
     <div id={`mission-detail-${missionId}`} className="mt-3 min-w-0 rounded-lg border border-white/[0.08] bg-black/25 p-3 text-xs">
       {state?.status === "loading" ? <p role="status" className="text-factory-mut">Lecture des événements et de la preuve…</p> : null}
-      {state?.status === "error" ? <p role="alert" className="text-factory-warn">Détail indisponible. Réessayez lorsque la passerelle répondra.</p> : null}
+      {state?.status === "error" ? <p role="alert" className="text-factory-warn">{detail
+        ? "Lecture en échec : le dernier détail connu est conservé et peut être périmé. Réessayez lorsque la passerelle répondra."
+        : "Détail indisponible. Réessayez lorsque la passerelle répondra."}</p> : null}
       {detail ? (
         <>
           {detail.consistency === "refreshing" ? (

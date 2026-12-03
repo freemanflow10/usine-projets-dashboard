@@ -9,6 +9,7 @@ import {
   parseMissionDetail,
   parseMissionCatalog,
   reduceMissionCatalogState,
+  reduceMissionDetailState,
 } from "./missionCatalogState";
 import type { MissionConnectionStatus, MissionDetailState } from "./missionCatalogState";
 
@@ -121,7 +122,7 @@ export function useFactoryState(): FactoryController {
       });
       if (response.status === 401) {
         dispatchMissionCatalog({ type: "locked" });
-        setMissionDetails({});
+        setMissionDetails(reduceMissionDetailState({}, { type: "locked" }));
         return false;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -142,7 +143,7 @@ export function useFactoryState(): FactoryController {
     detailAbortRef.current.get(missionId)?.abort();
     const controller = new AbortController();
     detailAbortRef.current.set(missionId, controller);
-    setMissionDetails((current) => ({ ...current, [missionId]: { status: "loading", detail: current[missionId]?.detail } }));
+    setMissionDetails((current) => reduceMissionDetailState(current, { type: "loading", missionId }));
     try {
       const response = await fetch(`${API_BASE}/api/missions/v2/${encodeURIComponent(missionId)}`, {
         headers: { Accept: "application/json" },
@@ -151,15 +152,15 @@ export function useFactoryState(): FactoryController {
       });
       if (response.status === 401) {
         dispatchMissionCatalog({ type: "locked" });
-        setMissionDetails({});
+        setMissionDetails(reduceMissionDetailState({}, { type: "locked" }));
         return;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const detail: FactoryMissionDetail = parseMissionDetail(await response.json(), missionId);
-      setMissionDetails((current) => ({ ...current, [missionId]: { status: "ready", detail } }));
+      setMissionDetails((current) => reduceMissionDetailState(current, { type: "ready", missionId, detail }));
     } catch (error) {
       if ((error as Error).name === "AbortError") return;
-      setMissionDetails((current) => ({ ...current, [missionId]: { status: "error" } }));
+      setMissionDetails((current) => reduceMissionDetailState(current, { type: "failed", missionId }));
     } finally {
       if (detailAbortRef.current.get(missionId) === controller) detailAbortRef.current.delete(missionId);
     }
@@ -193,10 +194,14 @@ export function useFactoryState(): FactoryController {
         credentials: "include",
       }).catch(() => undefined);
     } finally {
+      // Annule aussi le poll catalogue en vol : une réponse 200 déjà autorisée
+      // ne doit pas ressusciter la liste après « Verrouiller ».
+      missionAbortRef.current?.abort();
+      missionAbortRef.current = null;
       dispatchMissionCatalog({ type: "locked" });
       for (const controller of detailAbortRef.current.values()) controller.abort();
       detailAbortRef.current.clear();
-      setMissionDetails({});
+      setMissionDetails(reduceMissionDetailState({}, { type: "locked" }));
     }
   }, []);
 

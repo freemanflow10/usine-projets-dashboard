@@ -453,14 +453,22 @@ async function runBrowserAssertions() {
   await setSyntheticRuntimeState({ available: false });
   const staleBody = await waitForPageText(page, "Les données de la dernière lecture sont conservées et peuvent être périmées.");
   assert(staleBody.includes("Synthetic browser proof mission"), "Les données de la dernière lecture ne sont pas conservées hors ligne.");
-  await waitForCondition(() => missionResponses.slice(responsesBeforeOutage).some(({ status }) => status === 503),
-    "Réponse 503 après mise hors ligne du runtime");
+  const outageResponses = () => missionResponses.slice(responsesBeforeOutage);
+  const outageFailures = () => outageResponses().filter(({ status }) => status === 503);
+  await waitForCondition(() => outageFailures().length >= 1, "Première réponse 503 après mise hors ligne du runtime");
   const staleGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
-  await delay(1_200);
+  // VITE_FACTORY_POLL_MS=1000 : exiger explicitement un second poll en échec,
+  // sinon l'assertion passerait même si le polling s'était arrêté.
+  await waitForCondition(() => outageFailures().length >= 2 && outageResponses().length >= 2,
+    "Second poll du catalogue (réponse 503) pendant l'indisponibilité", 4_000);
+  const stillStaleBody = await evaluate(page, "document.body.innerText");
+  assert(stillStaleBody.includes("Les données de la dernière lecture sont conservées et peuvent être périmées.")
+    && stillStaleBody.includes("Synthetic browser proof mission"),
+  "Après le second HTTP 503, la mission n'est plus conservée ou n'est plus marquée périmée.");
   const stillStaleGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
   assert(staleGeneratedAt === stillStaleGeneratedAt && staleGeneratedAt,
-    "Après un HTTP 503, le catalogue n'a pas conservé la date du dernier succès.");
-  process.stdout.write("PASS source indisponible: mission conservée et marquée potentiellement périmée\n");
+    "Après le second HTTP 503, le catalogue n'a pas conservé la date du dernier succès.");
+  process.stdout.write(`PASS source indisponible: ${outageFailures().length} poll(s) en échec, mission conservée et marquée potentiellement périmée\n`);
 
   await setSyntheticRuntimeState({ available: true });
   const recoveredBody = await waitForPageText(page, "Lecture en direct");

@@ -296,4 +296,96 @@ test("relaye le détail v2 expurgé après authentification et refuse un filtre 
   const refusedProof = await fetch(`${base}/api/missions/v2/${missionId}`, { headers });
   assert.equal(refusedProof.status, 503);
   assert.doesNotMatch(await refusedProof.text(), /attacker|sensitive|token/);
+
+  // Le runtime (types.ts) n'émet que "none" | "cross" | "opus", ou null.
+  const summary = (id: string, reviewLevel: unknown) => ({
+    missionId: id,
+    projectId: "alpha",
+    title: "Mission en revue",
+    role: "execute",
+    status: "running",
+    provider: "codex",
+    attemptCount: 1,
+    reviewLevel,
+    updatedAt: "2026-12-03T03:00:00.000Z",
+    proofAvailable: false,
+  });
+  const firstId = "123e4567-e89b-12d3-a456-426614174000";
+  const secondId = "123e4567-e89b-12d3-a456-426614174001";
+
+  const startReviewLevelRelay = async (tasks: Array<Record<string, unknown>>) => {
+    const reviewRuntime = createServer((request, response) => {
+      assert.equal(request.headers.authorization, `Bearer ${token}`);
+      { const mission = tasks[0];
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(request.url?.startsWith("/v2/missions?") ? {
+        cockpitContractVersion: 2,
+        generatedAt: "2026-12-03T03:01:00.000Z",
+        tasks,
+        nextCursor: null,
+      } : {
+        cockpitContractVersion: 2,
+        generatedAt: "2026-12-03T03:01:00.000Z",
+        consistency: "consistent",
+        task: mission,
+        historyAvailable: false,
+        historyMayBeTruncated: false,
+        attempts: [],
+        events: [],
+        recoveryEvidence: {
+          status: "unknown", interruptedAt: null, requeuedAt: null, interruptedAttemptNo: null,
+          resumedAttemptNo: null, resumedAttemptStatus: null, reason: "not_observed",
+        },
+        proof: null,
+      })); }
+    });
+    servers.add(reviewRuntime);
+    await new Promise<void>((resolve) => reviewRuntime.listen(0, "127.0.0.1", resolve));
+    const reviewConfiguration = readRuntimeMissionsConfig({
+      FACTORY_MISSIONS_READ_ENABLED: "true",
+      FACTORY_HOST: "127.0.0.1",
+      FACTORY_MISSIONS_READ_BASE_URL: `http://127.0.0.1:${(reviewRuntime.address() as { port: number }).port}`,
+      FACTORY_MISSIONS_READ_TOKEN: token,
+      FACTORY_MISSIONS_LOGIN_PASSWORD: loginPassword,
+      FACTORY_MISSIONS_ALLOWED_ORIGINS: "http://localhost:4176",
+    });
+    assert.ok(reviewConfiguration);
+    const reviewSessions = createMissionSessions(reviewConfiguration.loginPassword);
+    const reviewSession = reviewSessions.issue(reviewConfiguration.loginPassword);
+    assert.ok(reviewSession);
+    const reviewCockpit = createServer((request, response) => {
+      void proxyRuntimeMissions(request, response, reviewConfiguration, reviewSessions);
+    });
+    servers.add(reviewCockpit);
+    await new Promise<void>((resolve) => reviewCockpit.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(reviewCockpit.address() as { port: number }).port}`;
+    return { origin, headers: { Origin: "http://localhost:4176", Cookie: `__Host-FactoryMissionSession=${reviewSession}` } };
+  };
+
+  const known = await startReviewLevelRelay([summary(firstId, "opus"), summary(secondId, null)]);
+  const knownList = await fetch(`${known.origin}/api/missions/v2?limit=8`, { headers: known.headers });
+  const knownBody = await knownList.text();
+  assert.equal(knownList.status, 200, knownBody);
+  assert.deepEqual(JSON.parse(knownBody).missions.map((mission: { reviewLevel: unknown }) => mission.reviewLevel), ["opus", null]);
+  assert.doesNotMatch(knownBody, /sensitive/);
+  const knownDetail = await fetch(`${known.origin}/api/missions/v2/${firstId}`, { headers: known.headers });
+  assert.equal(knownDetail.status, 200);
+  assert.equal(JSON.parse(await knownDetail.text()).task.reviewLevel, "opus");
+
+  const unknown = await startReviewLevelRelay([summary(firstId, "future-level"), summary(secondId, null)]);
+  const unknownList = await fetch(`${unknown.origin}/api/missions/v2?limit=8`, { headers: unknown.headers });
+  assert.equal(unknownList.status, 200);
+  const unknownBody = await unknownList.text();
+  assert.deepEqual(JSON.parse(unknownBody).missions.map((mission: { reviewLevel: unknown }) => mission.reviewLevel), [null, null]);
+  assert.doesNotMatch(unknownBody, /future-level|sensitive/);
+  const unknownDetail = await fetch(`${unknown.origin}/api/missions/v2/${firstId}`, { headers: unknown.headers });
+  assert.equal(unknownDetail.status, 200);
+  const unknownDetailBody = await unknownDetail.text();
+  assert.equal(JSON.parse(unknownDetailBody).task.reviewLevel, null);
+  assert.doesNotMatch(unknownDetailBody, /future-level|sensitive/);
+
+  const wrongType = await startReviewLevelRelay([summary(firstId, 42)]);
+  const rejected = await fetch(`${wrongType.origin}/api/missions/v2?limit=8`, { headers: wrongType.headers });
+  assert.equal(rejected.status, 503);
+  assert.doesNotMatch(await rejected.text(), /sensitive/);
 });

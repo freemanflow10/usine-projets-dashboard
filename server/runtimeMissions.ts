@@ -8,7 +8,20 @@ const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const MISSION_STATUSES = new Set([
   "preparing", "queued", "running", "retrying", "succeeded", "failed", "cancelled",
 ]);
-const REVIEW_LEVELS = new Set(["none", "light", "cross", "full"]);
+/** Valeurs réellement émises par le runtime (`ReviewLevel` : "none" | "cross" | "opus"). */
+const REVIEW_LEVELS = new Set(["none", "cross", "opus"]);
+
+/**
+ * Contrat v2 : `null` est autorisé. Une valeur textuelle hors runtime élargit
+ * le type à `string | null` (cas `reviewLevelV2` de `toMissionSummary`) mais
+ * n'est jamais relayée telle quelle ; la mission est marquée `reviewLevel`
+ * inconnue (`null`) au lieu de faire tomber la liste ou le détail.
+ */
+function parseReviewLevelV2(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== "string") throw new Error("Invalid runtime mission summary.");
+  return REVIEW_LEVELS.has(value) ? value : null;
+}
 
 export interface RuntimeMissionSummary {
   missionId: string;
@@ -326,7 +339,7 @@ function toMissionSummary(value: Record<string, unknown>): RuntimeMissionSummary
     || !Number.isSafeInteger(attemptCount)
     || (attemptCount as number) < 0
     || (attemptCount as number) > 1_000
-    || (reviewLevel !== null && (typeof reviewLevel !== "string" || !REVIEW_LEVELS.has(reviewLevel)))
+    || (reviewLevel !== null && typeof reviewLevel !== "string")
     || !isIsoDate(updatedAt)
   ) throw new Error("Invalid runtime mission summary.");
   return {
@@ -337,7 +350,7 @@ function toMissionSummary(value: Record<string, unknown>): RuntimeMissionSummary
     status,
     provider: provider as string | null,
     attemptCount: attemptCount as number,
-    reviewLevel: reviewLevel as string | null,
+    reviewLevel: parseReviewLevelV2(reviewLevel),
     updatedAt,
   };
 }

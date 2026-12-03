@@ -5,6 +5,7 @@ import type {
   FactoryMissionProof,
   FactoryMissionRecoveryEvidence,
   FactoryMissionSummary,
+  MissionReviewLevel,
   MissionStatus,
 } from "../types/factory";
 
@@ -18,6 +19,33 @@ export interface MissionCatalogSnapshot {
 export interface MissionDetailState {
   status: "loading" | "error" | "ready";
   detail?: FactoryMissionDetail;
+}
+
+/**
+ * Garde déjà chargé sur erreur transitoire le dernier détail affiché
+ * (même politique que le catalogue : dernier bon instantané conservé et
+ * marqué périmé). Sur `locked`, le détail est effacé.
+ */
+export function reduceMissionDetailState(
+  current: Record<string, MissionDetailState>,
+  action:
+    | { type: "loading"; missionId: string; detail?: FactoryMissionDetail }
+    | { type: "ready"; missionId: string; detail: FactoryMissionDetail }
+    | { type: "failed"; missionId: string }
+    | { type: "locked" },
+): Record<string, MissionDetailState> {
+  switch (action.type) {
+    case "loading":
+      return { ...current, [action.missionId]: { status: "loading", detail: current[action.missionId]?.detail } };
+    case "ready":
+      return { ...current, [action.missionId]: { status: "ready", detail: action.detail } };
+    case "failed": {
+      const previous = current[action.missionId]?.detail;
+      return { ...current, [action.missionId]: previous ? { status: "error", detail: previous } : { status: "error" } };
+    }
+    case "locked":
+      return {};
+  }
 }
 
 export interface MissionCatalogState {
@@ -34,7 +62,19 @@ export type MissionCatalogAction =
 const VALID_MISSION_STATUS: readonly MissionStatus[] = [
   "preparing", "queued", "running", "retrying", "succeeded", "failed", "cancelled",
 ];
-const REVIEW_LEVELS = ["none", "light", "cross", "full"] as const;
+/** Valeurs réellement émises par le runtime (`ReviewLevel`). */
+const REVIEW_LEVELS: readonly MissionReviewLevel[] = ["none", "cross", "opus"];
+
+/**
+ * Une valeur hors contrat est marquée `null` sur la seule mission concernée
+ * (`null` est aussi autorisé par le contrat v2) : elle ne fait jamais tomber
+ * toute la liste. Un type inattendu, lui, reste un rejet.
+ */
+function parseReviewLevel(value: unknown): MissionReviewLevel {
+  if (value === null) return null;
+  if (typeof value !== "string") throw new Error("Mission invalide");
+  return (REVIEW_LEVELS as readonly string[]).includes(value) ? (value as MissionReviewLevel) : null;
+}
 
 export function initialMissionCatalogState(connection: MissionConnectionStatus): MissionCatalogState {
   return { missions: [], connection, generatedAt: null };
@@ -84,8 +124,6 @@ function parseMission(value: unknown): FactoryMissionSummary {
     || (item.provider !== null && typeof item.provider !== "string")
     || !Number.isSafeInteger(item.attemptCount)
     || (item.attemptCount as number) < 0
-    || (item.reviewLevel !== null
-      && (typeof item.reviewLevel !== "string" || !(REVIEW_LEVELS as readonly string[]).includes(item.reviewLevel)))
     || typeof item.proofAvailable !== "boolean"
     || typeof item.updatedAt !== "string"
     || !Number.isFinite(Date.parse(item.updatedAt))
@@ -100,7 +138,7 @@ function parseMission(value: unknown): FactoryMissionSummary {
     status: item.status as MissionStatus,
     provider: item.provider as string | null,
     attemptCount: item.attemptCount as number,
-    reviewLevel: item.reviewLevel as FactoryMissionSummary["reviewLevel"],
+    reviewLevel: parseReviewLevel(item.reviewLevel),
     updatedAt: item.updatedAt,
     proofAvailable: item.proofAvailable,
   };

@@ -79,6 +79,9 @@ export type MissionStatus =
   | "failed"
   | "cancelled";
 
+/** Niveaux réellement émis par le runtime (`ReviewLevel`) ; `null` autorisé par le contrat v2 avant finalisation. */
+export type MissionReviewLevel = "none" | "cross" | "opus" | null;
+
 export interface FactoryMissionSummary {
   missionId: string;
   projectId: string;
@@ -87,7 +90,7 @@ export interface FactoryMissionSummary {
   status: MissionStatus;
   provider: string | null;
   attemptCount: number;
-  reviewLevel: "none" | "light" | "cross" | "full" | null;
+  reviewLevel: MissionReviewLevel;
   updatedAt: string;
   proofAvailable: boolean;
 }

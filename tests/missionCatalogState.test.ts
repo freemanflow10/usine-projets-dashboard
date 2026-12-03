@@ -5,6 +5,7 @@ import {
   parseMissionCatalog,
   parseMissionDetail,
   reduceMissionCatalogState,
+  reduceMissionDetailState,
 } from "../src/hooks/missionCatalogState.ts";
 
 const mission = {
@@ -90,6 +91,60 @@ test("parses the versioned interruption, retry and canonical proof projection", 
   ]);
   assert.equal(parsed.attempts.length, 2);
   assert.equal(parsed.proof?.href, missionDetail.proof.href);
+});
+
+test("accepts the review levels emitted by the runtime, including opus and null", () => {
+  const snapshot = parseMissionCatalog({
+    cockpitContractVersion: 2,
+    generatedAt,
+    missions: [
+      { ...mission, reviewLevel: "opus" },
+      { ...mission, reviewLevel: null },
+      { ...mission, reviewLevel: "none" },
+    ],
+  });
+  assert.deepEqual(snapshot.missions.map(({ reviewLevel }) => reviewLevel), ["opus", null, "none"]);
+});
+
+test("isolates an unknown review level on its own mission instead of dropping the catalogue", () => {
+  const snapshot = parseMissionCatalog({
+    cockpitContractVersion: 2,
+    generatedAt,
+    missions: [
+      { ...mission, reviewLevel: "future-level" },
+      { ...mission, missionId: "123e4567-e89b-12d3-a456-426614174001", reviewLevel: "cross" },
+    ],
+  });
+  assert.equal(snapshot.missions.length, 2);
+  assert.equal(snapshot.missions[0]?.reviewLevel, null);
+  assert.equal(snapshot.missions[1]?.reviewLevel, "cross");
+  const live = reduceMissionCatalogState(initialMissionCatalogState("offline"), { type: "received", snapshot });
+  assert.equal(live.connection, "live");
+  assert.equal(live.missions.length, 2, "le catalogue ne doit pas être remplacé par un écran d'accès refusé");
+});
+
+test("parses a detail whose task is under opus review", () => {
+  const parsed = parseMissionDetail({ ...missionDetail, task: { ...missionDetail.task, reviewLevel: "opus" } }, mission.missionId);
+  assert.equal(parsed.proof?.href, missionDetail.proof.href);
+  const unknownLevel = parseMissionDetail({ ...missionDetail, task: { ...missionDetail.task, reviewLevel: "future-level" } }, mission.missionId);
+  assert.equal(unknownLevel.proof?.href, missionDetail.proof.href);
+});
+
+test("keeps the last loaded detail through a transient error and clears it when locked", () => {
+  const detail = parseMissionDetail(missionDetail, mission.missionId);
+  const key = mission.missionId;
+  let state = reduceMissionDetailState({}, { type: "ready", missionId: key, detail });
+  state = reduceMissionDetailState(state, { type: "loading", missionId: key });
+  assert.equal(state[key]?.status, "loading");
+  assert.equal(state[key]?.detail, detail);
+  state = reduceMissionDetailState(state, { type: "failed", missionId: key });
+  assert.equal(state[key]?.status, "error");
+  assert.equal(state[key]?.detail?.proof?.href, missionDetail.proof.href);
+  assert.deepEqual(reduceMissionDetailState(state, { type: "locked" }), {});
+
+  const neverLoaded = reduceMissionDetailState({}, { type: "failed", missionId: key });
+  assert.equal(neverLoaded[key]?.status, "error");
+  assert.equal(neverLoaded[key]?.detail, undefined);
 });
 
 test("rejects wrong mission ids and arbitrary proof destinations", () => {
