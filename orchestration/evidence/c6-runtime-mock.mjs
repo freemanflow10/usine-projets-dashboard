@@ -1,0 +1,50 @@
+import { createServer } from "node:http";
+
+const token = process.env.C6_PROOF_RUNTIME_TOKEN;
+if (!token || token.length < 32) {
+  throw new Error("C6_PROOF_RUNTIME_TOKEN must be a synthetic token of at least 32 characters.");
+}
+
+const server = createServer((request, response) => {
+  if (request.method === "GET" && request.url === "/healthz") {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ ok: true, source: "synthetic-c6-proof" }));
+    return;
+  }
+
+  if (request.method !== "GET" || !request.url?.startsWith("/v1/missions")) {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+  if (request.headers.authorization !== `Bearer ${token}`) {
+    response.writeHead(401, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: "synthetic_token_required" }));
+    return;
+  }
+
+  process.stdout.write("synthetic runtime: authenticated GET /v1/missions received\n");
+  response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(JSON.stringify({
+    cockpitContractVersion: 1,
+    tasks: [{
+      missionId: "123e4567-e89b-12d3-a456-426614174000",
+      projectId: "c6-proof",
+      title: "Synthetic browser proof mission",
+      role: "execute",
+      status: "running",
+      provider: "codex",
+      attemptCount: 2,
+      reviewLevel: "cross",
+      updatedAt: "2026-12-03T00:00:00.000Z",
+    }],
+  }));
+});
+
+server.listen(8791, "127.0.0.1", () => {
+  process.stdout.write("synthetic runtime listening on http://127.0.0.1:8791\n");
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => server.close(() => process.exit(0)));
+}
