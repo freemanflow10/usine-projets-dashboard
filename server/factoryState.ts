@@ -156,7 +156,7 @@ const server = createServer((req, res) => {
       }
       return handleMissionSessionRequest(req, res, RUNTIME_MISSIONS_CONFIG.allowedOrigins, MISSION_SESSIONS);
     }
-    if (path === "/api/missions") {
+    if (path === "/api/missions" || path === "/api/missions/v2" || path.startsWith("/api/missions/v2/")) {
       if (RUNTIME_MISSIONS_CONFIG === null || MISSION_SESSIONS === null) {
         return send(res, 503, { error: { code: "MISSIONS_READ_DISABLED" } });
       }

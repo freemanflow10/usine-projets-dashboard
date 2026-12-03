@@ -1,15 +1,18 @@
 import { useState } from "react";
 import type { FormEvent, ReactElement } from "react";
-import { Activity, CheckCircle2, Clock3, ListTodo, LockKeyhole, LogOut } from "lucide-react";
+import { Activity, CheckCircle2, Clock3, ListTodo, LockKeyhole, LogOut, SquareArrowOutUpRight } from "lucide-react";
 import type { MissionConnectionStatus } from "../../hooks/useFactoryState";
+import type { MissionDetailState } from "../../hooks/missionCatalogState";
 import type { FactoryMissionSummary, MissionStatus } from "../../types/factory";
 
 interface MissionPanelProps {
   missions: FactoryMissionSummary[];
   connection: MissionConnectionStatus;
   catalogGeneratedAt: string | null;
+  missionDetails: Record<string, MissionDetailState>;
   onAuthenticate: (password: string) => Promise<boolean>;
   onLogout: () => Promise<void>;
+  onLoadDetail: (missionId: string) => Promise<void>;
 }
 
 const STATUS_META: Record<MissionStatus, { label: string; style: string }> = {
@@ -44,8 +47,17 @@ function connectionIcon(connection: MissionConnectionStatus): ReactElement {
   }
 }
 
-export default function MissionPanel({ missions, connection, catalogGeneratedAt, onAuthenticate, onLogout }: MissionPanelProps): ReactElement {
+export default function MissionPanel({
+  missions,
+  connection,
+  catalogGeneratedAt,
+  missionDetails,
+  onAuthenticate,
+  onLogout,
+  onLoadDetail,
+}: MissionPanelProps): ReactElement {
   const [loginError, setLoginError] = useState(false);
+  const [expandedMissionId, setExpandedMissionId] = useState<string | null>(null);
   const runningCount = missions.filter((mission) => mission.status === "running").length;
 
   async function handleLogin(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -153,13 +165,15 @@ export default function MissionPanel({ missions, connection, catalogGeneratedAt,
         <ul className="mt-4 grid gap-2 lg:grid-cols-2">
           {missions.map((mission) => {
             const status = STATUS_META[mission.status];
+            const details = missionDetails[mission.missionId];
+            const expanded = expandedMissionId === mission.missionId;
             return (
               <li key={mission.missionId} className="min-w-0 rounded-xl border border-white/[0.07] bg-black/15 p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="truncate text-sm font-medium text-white" title={mission.title}>{mission.title}</h3>
                     <p className="mt-1 truncate text-[11px] text-factory-mut">
-                      {mission.projectId} · {mission.provider} · {mission.role}
+                      {mission.projectId} · {mission.provider ?? "fournisseur inconnu"} · {mission.role}
                     </p>
                   </div>
                   <span className={`shrink-0 rounded-full border px-2 py-1 text-[10px] font-medium ${status.style}`}>
@@ -169,15 +183,86 @@ export default function MissionPanel({ missions, connection, catalogGeneratedAt,
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2 text-[10px] text-factory-mut">
                   <span className="inline-flex items-center gap-1.5">
                     {mission.status === "succeeded" ? <CheckCircle2 aria-hidden="true" className="h-3 w-3 text-factory-ok" /> : null}
-                    Tentative {mission.attemptCount} · revue {mission.reviewLevel}
+                    Tentative {mission.attemptCount} · revue {mission.reviewLevel ?? "inconnue"}
                   </span>
                   <time dateTime={mission.updatedAt}>{formatUpdatedAt(mission.updatedAt)}</time>
                 </div>
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  aria-controls={`mission-detail-${mission.missionId}`}
+                  className="mt-3 min-h-11 w-full rounded-lg border border-factory-cyan/20 px-3 py-2 text-left text-xs font-medium text-factory-cyan transition hover:border-factory-cyan/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-factory-cyan"
+                  onClick={() => {
+                    setExpandedMissionId(expanded ? null : mission.missionId);
+                    if (!expanded) void onLoadDetail(mission.missionId);
+                  }}
+                >
+                  {expanded ? "Masquer événements et preuve" : "Événements de reprise et preuve"}
+                </button>
+                {expanded ? (
+                  <MissionEvidencePanel missionId={mission.missionId} state={details} />
+                ) : null}
               </li>
             );
           })}
         </ul>
       )}
     </section>
+  );
+}
+
+function MissionEvidencePanel({ missionId, state }: { missionId: string; state: MissionDetailState | undefined }): ReactElement {
+  const detail = state?.detail;
+  return (
+    <div id={`mission-detail-${missionId}`} className="mt-3 min-w-0 rounded-lg border border-white/[0.08] bg-black/25 p-3 text-xs">
+      {state?.status === "loading" ? <p role="status" className="text-factory-mut">Lecture des événements et de la preuve…</p> : null}
+      {state?.status === "error" ? <p role="alert" className="text-factory-warn">Détail indisponible. Réessayez lorsque la passerelle répondra.</p> : null}
+      {detail ? (
+        <>
+          {detail.consistency === "refreshing" ? (
+            <p role="status" className="text-factory-warn">La mission a changé pendant la lecture. Actualisez le détail avant de conclure.</p>
+          ) : null}
+          {detail.recoveryEvidence.status === "confirmed" ? (
+            <p role="status" className="break-words text-factory-ok">
+              Reprise confirmée par les événements runtime : tentative {detail.recoveryEvidence.interruptedAttemptNo} interrompue le {formatUpdatedAt(detail.recoveryEvidence.interruptedAt ?? "")}, remise en file le {formatUpdatedAt(detail.recoveryEvidence.requeuedAt ?? "")}, puis tentative {detail.recoveryEvidence.resumedAttemptNo} {detail.recoveryEvidence.resumedAttemptStatus === "succeeded" ? "terminée" : "démarrée"}.
+            </p>
+          ) : detail.recoveryEvidence.status === "requeued" ? (
+            <p role="status" className="break-words text-factory-warn">
+              Interruption et remise en file observées pour la tentative {detail.recoveryEvidence.interruptedAttemptNo}; aucune tentative suivante démarrée n’est encore attestée.
+            </p>
+          ) : (
+            <p role="status" className="text-factory-mut">
+              Reprise non confirmée par l’historique disponible; le statut de mission seul ne suffit pas.
+            </p>
+          )}
+          {detail.historyMayBeTruncated ? <p className="mt-2 text-factory-warn">Historique potentiellement tronqué.</p> : null}
+          {detail.events.some((event) => event.kind === "task.interrupted" || event.kind === "task.requeued") ? (
+            <ul className="mt-2 grid gap-1 text-[11px] text-factory-mut">
+              {detail.events.filter((event) => event.kind === "task.interrupted" || event.kind === "task.requeued").map((event) => (
+                <li key={event.id} className="break-words">
+                  {event.kind} · tentative {event.attemptNo ?? "inconnue"} · {formatUpdatedAt(event.createdAt)}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="mt-3 border-t border-white/[0.07] pt-3">
+            {detail.proof ? (
+              <a
+                href={detail.proof.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-lg border border-factory-cyan/25 px-3 py-2 text-factory-cyan hover:border-factory-cyan/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-factory-cyan"
+                data-testid="mission-proof-link"
+              >
+                <SquareArrowOutUpRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <span className="break-all">Ouvrir la preuve · commit {detail.proof.commitSha.slice(0, 12)}</span>
+              </a>
+            ) : (
+              <p className="break-words text-factory-mut">Aucune référence de livrable autorisée n’est fournie pour ce projet.</p>
+            )}
+          </div>
+        </>
+      ) : null}
+    </div>
   );
 }

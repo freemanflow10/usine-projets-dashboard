@@ -142,7 +142,8 @@ test("transmet le jeton côté serveur et ne renvoie que le résumé autorisé",
   assert.equal(login.status, 200);
   assert.equal(login.headers.get("access-control-allow-credentials"), "true");
   const setCookie = login.headers.get("set-cookie");
-  assert.ok(setCookie?.startsWith(`${MISSION_SESSION_COOKIE}=`));
+  assert.ok(setCookie);
+  assert.ok(setCookie.startsWith(`${MISSION_SESSION_COOKIE}=`));
   assert.match(setCookie, /; Secure;/);
   assert.match(setCookie, /; HttpOnly;/);
   assert.match(setCookie, /; Max-Age=1800;/);
@@ -185,4 +186,114 @@ test("transmet le jeton côté serveur et ne renvoie que le résumé autorisé",
   });
   assert.equal(afterLogout.status, 401);
   assert.equal(upstreamCalls, 2);
+});
+
+test("relaye le détail v2 expurgé après authentification et refuse un filtre projet client", async () => {
+  let upstreamCalls = 0;
+  let invalidProof = false;
+  const runtime = createServer((request, response) => {
+    upstreamCalls += 1;
+    assert.equal(request.headers.authorization, `Bearer ${token}`);
+    const task = {
+      missionId,
+      projectId: "alpha",
+      title: "Mission autorisée",
+      role: "execute",
+      status: "succeeded",
+      provider: "codex",
+      attemptCount: 2,
+      reviewLevel: "cross",
+      updatedAt: "2026-12-03T03:00:00.000Z",
+      proofAvailable: true,
+      prompt: "sensitive prompt",
+      result: "sensitive result",
+      token: "sensitive token",
+      repositoryPath: "/Users/private/project",
+    };
+    const detail = request.url === `/v2/missions/${missionId}`;
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(detail ? {
+      cockpitContractVersion: 2,
+      generatedAt: "2026-12-03T03:01:00.000Z",
+      consistency: "consistent",
+      task,
+      historyAvailable: true,
+      historyMayBeTruncated: false,
+      attempts: [{ id: "sensitive attempt identifier", missionId, attemptNo: 1, provider: "codex", status: "failed",
+        startedAt: "2026-12-03T02:00:00.000Z", finishedAt: "2026-12-03T02:01:00.000Z", fidelity: "observed",
+        prompt: "must not leave gateway" }],
+      events: [
+        { id: "sensitive event identifier", missionId, kind: "task.interrupted", createdAt: "2026-12-03T02:01:10.000Z", attemptId: `${missionId}:1` },
+        { id: "sensitive event identifier", missionId, kind: "task.requeued", createdAt: "2026-12-03T02:01:20.000Z", attemptId: `${missionId}:1` },
+      ],
+      recoveryEvidence: { status: "confirmed", interruptedAt: "2026-12-03T02:01:10.000Z", requeuedAt: "2026-12-03T02:01:20.000Z",
+        interruptedAttemptNo: 1, resumedAttemptNo: 2, resumedAttemptStatus: "succeeded" },
+      proof: { repositoryId: "alpha/repo", commitSha: "a".repeat(40),
+        href: invalidProof ? "https://attacker.example/" : `https://github.com/alpha/repo/commit/${"a".repeat(40)}`,
+        token: "must not leave gateway" },
+      localPath: "/tmp/private",
+    } : {
+      cockpitContractVersion: 2,
+      generatedAt: "2026-12-03T03:01:00.000Z",
+      tasks: [task],
+      nextCursor: null,
+      prompt: "must not leave gateway",
+    }));
+  });
+  servers.add(runtime);
+  await new Promise<void>((resolve) => runtime.listen(0, "127.0.0.1", resolve));
+  const runtimePort = (runtime.address() as { port: number }).port;
+  const configuration = readRuntimeMissionsConfig({
+    FACTORY_MISSIONS_READ_ENABLED: "true",
+    FACTORY_HOST: "127.0.0.1",
+    FACTORY_MISSIONS_READ_BASE_URL: `http://127.0.0.1:${runtimePort}`,
+    FACTORY_MISSIONS_READ_TOKEN: token,
+    FACTORY_MISSIONS_LOGIN_PASSWORD: loginPassword,
+    FACTORY_MISSIONS_ALLOWED_ORIGINS: "http://localhost:4176",
+  });
+  assert.ok(configuration);
+  const sessions = createMissionSessions(configuration.loginPassword);
+  const sessionId = sessions.issue(configuration.loginPassword);
+  assert.ok(sessionId);
+  const cockpit = createServer((request, response) => {
+    void proxyRuntimeMissions(request, response, configuration, sessions);
+  });
+  servers.add(cockpit);
+  await new Promise<void>((resolve) => cockpit.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(cockpit.address() as { port: number }).port}`;
+  const headers = { Origin: "http://localhost:4176", Cookie: `__Host-FactoryMissionSession=${sessionId}` };
+
+  const listResponse = await fetch(`${base}/api/missions/v2?limit=1`, { headers });
+  assert.equal(listResponse.status, 200);
+  const listBody = await listResponse.text();
+  assert.match(listBody, /"cockpitContractVersion":2/);
+  assert.doesNotMatch(listBody, /sensitive prompt|sensitive result|sensitive token|repositoryPath/);
+  assert.equal(JSON.parse(listBody).missions[0].proofAvailable, true);
+  assert.equal(upstreamCalls, 1);
+
+  const detailResponse = await fetch(`${base}/api/missions/v2/${missionId}`, { headers });
+  assert.equal(detailResponse.status, 200);
+  const detailBody = await detailResponse.text();
+  assert.match(detailBody, /task\.interrupted/);
+  assert.match(detailBody, /task\.requeued/);
+  assert.match(detailBody, /https:\/\/github\.com\/alpha\/repo\/commit/);
+  assert.doesNotMatch(detailBody, /sensitive prompt|sensitive result|sensitive token|sensitive (?:attempt|event) identifier|repositoryPath|localPath|\/tmp\/private|must not leave gateway/);
+  const detail = JSON.parse(detailBody);
+  assert.deepEqual(Object.keys(detail).sort(), [
+    "attempts", "cockpitContractVersion", "consistency", "events", "generatedAt", "historyAvailable",
+    "historyMayBeTruncated", "proof", "recoveryEvidence", "task",
+  ]);
+  assert.deepEqual(Object.keys(detail.attempts[0]).sort(), [
+    "attemptNo", "fidelity", "finishedAt", "missionId", "provider", "startedAt", "status",
+  ]);
+  assert.equal(upstreamCalls, 2);
+
+  const projectFilter = await fetch(`${base}/api/missions/v2?limit=1&projectId=alpha`, { headers });
+  assert.equal(projectFilter.status, 400);
+  assert.equal(upstreamCalls, 2);
+
+  invalidProof = true;
+  const refusedProof = await fetch(`${base}/api/missions/v2/${missionId}`, { headers });
+  assert.equal(refusedProof.status, 503);
+  assert.doesNotMatch(await refusedProof.text(), /attacker|sensitive|token/);
 });

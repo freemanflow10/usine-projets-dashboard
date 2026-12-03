@@ -3,8 +3,10 @@ import { createServer } from "node:http";
 const token = process.env.C6_PROOF_RUNTIME_TOKEN;
 let authenticatedRequests = 0;
 let available = true;
-let missionStatus = "retrying";
+let missionStatus = "succeeded";
 let attemptCount = 2;
+const missionId = "123e4567-e89b-12d3-a456-426614174000";
+const commitSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 if (!token || token.length < 32) {
   throw new Error("C6_PROOF_RUNTIME_TOKEN must be a synthetic token of at least 32 characters.");
 }
@@ -24,7 +26,7 @@ const server = createServer((request, response) => {
       try {
         const state = JSON.parse(body);
         if (typeof state.available === "boolean") available = state.available;
-        if (state.status === "retrying" || state.status === "running") missionStatus = state.status;
+        if (state.status === "running" || state.status === "succeeded") missionStatus = state.status;
         if (Number.isSafeInteger(state.attemptCount) && state.attemptCount >= 0) attemptCount = state.attemptCount;
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ ok: true }));
@@ -36,7 +38,7 @@ const server = createServer((request, response) => {
     return;
   }
 
-  if (request.method !== "GET" || !request.url?.startsWith("/v1/missions")) {
+  if (request.method !== "GET" || !request.url?.startsWith("/v2/missions")) {
     response.writeHead(404);
     response.end();
     return;
@@ -54,10 +56,8 @@ const server = createServer((request, response) => {
     return;
   }
   response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-  response.end(JSON.stringify({
-    cockpitContractVersion: 1,
-    tasks: [{
-      missionId: "123e4567-e89b-12d3-a456-426614174000",
+  const task = {
+      missionId,
       projectId: "c6-proof",
       title: "Synthetic browser proof mission",
       role: "execute",
@@ -66,7 +66,43 @@ const server = createServer((request, response) => {
       attemptCount,
       reviewLevel: "cross",
       updatedAt: new Date().toISOString(),
-    }],
+      proofAvailable: true,
+  };
+  const detail = request.url === `/v2/missions/${missionId}`;
+  response.end(JSON.stringify(detail ? {
+    cockpitContractVersion: 2,
+    generatedAt: new Date().toISOString(),
+    consistency: "consistent",
+    task,
+    historyAvailable: true,
+    historyMayBeTruncated: false,
+    attempts: [
+      { id: "223e4567-e89b-12d3-a456-426614174001", missionId, attemptNo: 1, provider: "codex", status: "failed", startedAt: "2026-12-03T03:00:00.000Z", finishedAt: "2026-12-03T03:01:00.000Z", fidelity: "observed" },
+      { id: "223e4567-e89b-12d3-a456-426614174002", missionId, attemptNo: 2, provider: "claude", status: "succeeded", startedAt: "2026-12-03T03:02:00.000Z", finishedAt: "2026-12-03T03:03:00.000Z", fidelity: "observed" },
+    ],
+    events: [
+      { id: "123e4567-e89b-12d3-a456-426614174001", missionId, kind: "task.interrupted", createdAt: "2026-12-03T03:01:10.000Z", attemptId: `${missionId}:1` },
+      { id: "123e4567-e89b-12d3-a456-426614174002", missionId, kind: "task.requeued", createdAt: "2026-12-03T03:01:20.000Z", attemptId: `${missionId}:1` },
+      { id: "123e4567-e89b-12d3-a456-426614174003", missionId, kind: "task.succeeded", createdAt: "2026-12-03T03:03:10.000Z", attemptId: `${missionId}:2` },
+    ],
+    recoveryEvidence: {
+      status: "confirmed",
+      interruptedAt: "2026-12-03T03:01:10.000Z",
+      requeuedAt: "2026-12-03T03:01:20.000Z",
+      interruptedAttemptNo: 1,
+      resumedAttemptNo: 2,
+      resumedAttemptStatus: "succeeded",
+    },
+    proof: {
+      repositoryId: "c6-proof/synthetic",
+      commitSha,
+      href: `https://github.com/c6-proof/synthetic/commit/${commitSha}`,
+    },
+  } : {
+    cockpitContractVersion: 2,
+    generatedAt: new Date().toISOString(),
+    tasks: [task],
+    nextCursor: null,
   }));
 });
 
@@ -76,7 +112,7 @@ server.listen(8791, "127.0.0.1", () => {
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => server.close(() => {
-    process.stdout.write(`synthetic runtime: ${authenticatedRequests} authenticated GET /v1/missions request(s)\n`);
+    process.stdout.write(`synthetic runtime: ${authenticatedRequests} authenticated GET /v2/missions request(s)\n`);
     process.exit(0);
   }));
 }

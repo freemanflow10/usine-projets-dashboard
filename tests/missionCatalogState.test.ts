@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   initialMissionCatalogState,
   parseMissionCatalog,
+  parseMissionDetail,
   reduceMissionCatalogState,
 } from "../src/hooks/missionCatalogState.ts";
 
@@ -16,11 +17,38 @@ const mission = {
   attemptCount: 2,
   reviewLevel: "cross",
   updatedAt: "2026-12-03T03:00:00.000Z",
+  proofAvailable: false,
 };
 const generatedAt = "2026-12-03T03:01:00.000Z";
 
+const missionDetail = {
+  cockpitContractVersion: 2,
+  generatedAt,
+  consistency: "consistent",
+  task: { ...mission, status: "succeeded", proofAvailable: true },
+  historyAvailable: true,
+  historyMayBeTruncated: false,
+  attempts: [
+    { id: "223e4567-e89b-12d3-a456-426614174001", missionId: mission.missionId, attemptNo: 1, provider: "codex", status: "failed", startedAt: generatedAt, finishedAt: generatedAt, fidelity: "observed" },
+    { id: "223e4567-e89b-12d3-a456-426614174002", missionId: mission.missionId, attemptNo: 2, provider: "claude", status: "succeeded", startedAt: generatedAt, finishedAt: generatedAt, fidelity: "observed" },
+  ],
+  events: [
+    { id: "123e4567-e89b-12d3-a456-426614174001", missionId: mission.missionId, kind: "task.interrupted", createdAt: generatedAt, attemptId: `${mission.missionId}:1` },
+    { id: "123e4567-e89b-12d3-a456-426614174002", missionId: mission.missionId, kind: "task.requeued", createdAt: generatedAt, attemptId: `${mission.missionId}:1` },
+  ],
+  recoveryEvidence: {
+    status: "confirmed", interruptedAt: generatedAt, requeuedAt: generatedAt,
+    interruptedAttemptNo: 1, resumedAttemptNo: 2, resumedAttemptStatus: "succeeded",
+  },
+  proof: {
+    repositoryId: "c6-proof/synthetic",
+    commitSha: "a".repeat(40),
+    href: `https://github.com/c6-proof/synthetic/commit/${"a".repeat(40)}`,
+  },
+};
+
 test("keeps the last good catalogue and timestamp while marking its source unavailable", () => {
-  const snapshot = parseMissionCatalog({ generatedAt, missions: [mission] });
+  const snapshot = parseMissionCatalog({ cockpitContractVersion: 2, generatedAt, missions: [mission] });
   const live = reduceMissionCatalogState(initialMissionCatalogState("offline"), { type: "received", snapshot });
   const stale = reduceMissionCatalogState(live, { type: "sourceUnavailable" });
 
@@ -32,7 +60,7 @@ test("keeps the last good catalogue and timestamp while marking its source unava
 });
 
 test("replaces a stale catalogue on recovery and clears it when access is locked", () => {
-  const retrying = parseMissionCatalog({ generatedAt, missions: [mission] });
+  const retrying = parseMissionCatalog({ cockpitContractVersion: 2, generatedAt, missions: [mission] });
   const live = reduceMissionCatalogState(initialMissionCatalogState("offline"), { type: "received", snapshot: retrying });
   const newGeneratedAt = "2026-12-03T03:02:00.000Z";
   const recovered = reduceMissionCatalogState(live, {
@@ -51,5 +79,23 @@ test("replaces a stale catalogue on recovery and clears it when access is locked
 });
 
 test("rejects catalogues without a valid generatedAt timestamp", () => {
-  assert.throws(() => parseMissionCatalog({ generatedAt: "bad-date", missions: [] }), /catalogue invalide/);
+  assert.throws(() => parseMissionCatalog({ cockpitContractVersion: 2, generatedAt: "bad-date", missions: [] }), /catalogue invalide/);
+});
+
+test("parses the versioned interruption, retry and canonical proof projection", () => {
+  const parsed = parseMissionDetail(missionDetail, mission.missionId);
+  assert.equal(parsed.recoveryEvidence.status, "confirmed");
+  assert.deepEqual(parsed.events.map(({ kind, attemptNo }) => [kind, attemptNo]), [
+    ["task.interrupted", 1], ["task.requeued", 1],
+  ]);
+  assert.equal(parsed.attempts.length, 2);
+  assert.equal(parsed.proof?.href, missionDetail.proof.href);
+});
+
+test("rejects wrong mission ids and arbitrary proof destinations", () => {
+  assert.throws(() => parseMissionDetail(missionDetail, "00000000-0000-0000-0000-000000000000"), /Mission inattendue/);
+  assert.throws(() => parseMissionDetail({
+    ...missionDetail,
+    proof: { ...missionDetail.proof, href: "https://attacker.example/" },
+  }, mission.missionId), /Destination de preuve non canonique/);
 });

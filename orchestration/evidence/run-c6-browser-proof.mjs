@@ -18,6 +18,7 @@ let viteServer;
 let browserSocket;
 let profileRoot;
 let viteEnvironmentRoot;
+let screenshotRoot;
 let viteEnvironmentBefore = new Map();
 let stopSignal;
 let failure;
@@ -262,6 +263,7 @@ async function runBrowserAssertions() {
   const { page, browser, targetId } = await openBrowserTarget();
   const requestsById = new Map();
   const missionResponses = [];
+  const detailResponses = [];
   const completedRequests = new Set();
   const cookieHeaders = new Map();
   const pageUrls = new Set();
@@ -283,12 +285,15 @@ async function runBrowserAssertions() {
     }
     if (message.method === "Network.responseReceived") {
       const { response } = message.params;
-      if (response.url.includes("/api/missions?limit=8")) {
+      if (response.url.includes("/api/missions/v2?limit=8")) {
         missionResponses.push({
           requestId: message.params.requestId,
           status: response.status,
           timestamp: message.params.timestamp,
         });
+      }
+      if (response.url.includes("/api/missions/v2/123e4567-e89b-12d3-a456-426614174000")) {
+        detailResponses.push({ requestId: message.params.requestId, status: response.status });
       }
       pageUrls.add(response.url);
     }
@@ -330,8 +335,8 @@ async function runBrowserAssertions() {
   const liveBody = await waitForPageText(page, "Synthetic browser proof mission");
   assert(liveBody.includes("Lecture en direct"), "L'écran n'indique pas une lecture authentifiée.");
   assert(liveBody.includes("c6-proof"), "La mission mock affichée n'a pas le projet attendu.");
-  assert(liveBody.includes("Nouvelle tentative") && liveBody.includes("Tentative 2"),
-    "L'état synthétique retrying et son compteur ne sont pas visibles.");
+  assert(liveBody.includes("Terminée") && liveBody.includes("Tentative 2"),
+    "La mission synthétique terminée et sa seconde tentative ne sont pas visibles.");
   process.stdout.write("PASS login synthétique et mission mock visible\n");
 
   const cookieResult = await page.send("Network.getAllCookies");
@@ -366,31 +371,104 @@ async function runBrowserAssertions() {
   const response = await page.send("Network.getResponseBody", { requestId: missionResponse.requestId });
   const responseText = response.base64Encoded ? Buffer.from(response.body, "base64").toString("utf8") : response.body;
   const responseJson = JSON.parse(responseText);
-  assert(responseJson.missions?.some((task) => task.missionId === "123e4567-e89b-12d3-a456-426614174000"
-    && task.title === "Synthetic browser proof mission" && task.projectId === "c6-proof"),
-  "La réponse backend n'a pas fourni l'identifiant, le titre et le projet synthétiques attendus.");
+  assert(responseJson.cockpitContractVersion === 2
+    && responseJson.missions?.some((task) => task.missionId === "123e4567-e89b-12d3-a456-426614174000"
+      && task.title === "Synthetic browser proof mission" && task.projectId === "c6-proof"
+      && task.status === "succeeded" && task.attemptCount === 2 && task.proofAvailable === true),
+  "La réponse backend v2 n'a pas fourni le résumé synthétique attendu.");
   const reloadedGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
   assert(responseJson.generatedAt === reloadedGeneratedAt && Number.isFinite(Date.parse(reloadedGeneratedAt)),
     "La date visible ne correspond pas au generatedAt de la réponse catalogue.");
   const cookieHeader = cookieHeaders.get(missionResponse.requestId);
   assert(cookieHeader?.includes("__Host-FactoryMissionSession="),
     "Le navigateur n'a pas joint le cookie de session à la requête du gateway après reload.");
-  process.stdout.write("PASS cookie __Host- Secure/HttpOnly/SameSite=Strict; cookie renvoyé après reload; réponse gateway 200 avec mission synthétique\n");
+  process.stdout.write("PASS cookie __Host- Secure/HttpOnly/SameSite=Strict; cookie renvoyé après reload; réponse gateway v2 200 avec mission synthétique\n");
 
+  const detailButton = await evaluate(page, `(() => {
+    const button = [...document.querySelectorAll('button')].find((item) => item.innerText.trim() === 'Événements de reprise et preuve');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  assert(detailButton, "Bouton événements de reprise et preuve introuvable.");
+  const detailText = await waitForPageText(page, "task.interrupted");
+  assert(detailText.includes("task.requeued"), "L'événement task.requeued est absent du cockpit.");
+  await waitForPageText(page, "Reprise confirmée par les événements runtime");
+  await waitForCondition(() => detailResponses.some(({ status }) => status === 200), "Réponse 200 du détail v2");
+  const detailResponse = detailResponses.find(({ status }) => status === 200);
+  await waitForCondition(() => completedRequests.has(detailResponse.requestId), "Corps complet du détail v2");
+  const detailBody = await page.send("Network.getResponseBody", { requestId: detailResponse.requestId });
+  const detailJson = JSON.parse(detailBody.base64Encoded
+    ? Buffer.from(detailBody.body, "base64").toString("utf8")
+    : detailBody.body);
+  assert(detailJson.cockpitContractVersion === 2, "Réponse détail sans contrat v2.");
+  assert(detailJson.recoveryEvidence.status === "confirmed", "La réponse ne confirme pas la reprise.");
+  assert(JSON.stringify(detailJson.events.filter(({ kind }) => ["task.interrupted", "task.requeued"].includes(kind)).map(({ kind }) => kind))
+    === JSON.stringify(["task.interrupted", "task.requeued"]), "Ordre des événements de reprise inattendu.");
+  assert(detailJson.attempts.length === 2, "Le détail ne contient pas les deux tentatives synthétiques.");
+  assert(detailJson.proof.href === "https://github.com/c6-proof/synthetic/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "La réponse n'a pas fourni le lien canonique du commit synthétique.");
+  assert(!/prompt|result|token|sessionId|\/(?:Users|private|tmp)\//i.test(JSON.stringify(detailJson)),
+    "Le détail contient un champ ou chemin interdit.");
+  const proofLink = await evaluate(page, `(() => {
+    const link = document.querySelector('[data-testid="mission-proof-link"]');
+    return link ? { href: link.href, target: link.target, rel: link.rel, text: link.innerText } : null;
+  })()`);
+  assert(JSON.stringify(proofLink) === JSON.stringify({
+    href: detailJson.proof.href,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    text: `Ouvrir la preuve · commit ${detailJson.proof.commitSha.slice(0, 12)}`,
+  }), "Attributs ou libellé du lien preuve inattendus.");
+  process.stdout.write("PASS task.interrupted → task.requeued → tentative 2; référence commit canonique et réponse expurgée\n");
+
+  for (const viewport of [
+    { width: 390, height: 844, label: "mobile" },
+    { width: 768, height: 1024, label: "tablet" },
+    { width: 1440, height: 1100, label: "desktop" },
+  ]) {
+    await page.send("Emulation.setDeviceMetricsOverride", {
+      width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: viewport.width < 500,
+    });
+    await waitForCondition(() => page.send("Runtime.evaluate", {
+      expression: "document.documentElement.clientWidth", returnByValue: true,
+    }).then((result) => result.result.value === viewport.width), `${viewport.label}: viewport ${viewport.width}px`);
+    const layout = await evaluate(page, `(() => {
+      const link = document.querySelector('[data-testid="mission-proof-link"]');
+      const rect = link?.getBoundingClientRect();
+      return { viewport: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
+        linkLeft: rect?.left ?? null, linkRight: rect?.right ?? null };
+    })()`);
+    assert(layout.viewport === viewport.width, `${viewport.label}: largeur viewport incorrecte.`);
+    assert(layout.scrollWidth <= viewport.width,
+      `${viewport.label}: débordement horizontal ${layout.scrollWidth}px > ${viewport.width}px`);
+    assert(layout.linkLeft >= 0 && layout.linkRight <= viewport.width,
+      `${viewport.label}: lien preuve hors du viewport (${layout.linkLeft}..${layout.linkRight}).`);
+    const screenshot = await page.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    await (await import("node:fs/promises")).writeFile(join(screenshotRoot, `${viewport.label}.png`), Buffer.from(screenshot.data, "base64"));
+    process.stdout.write(`PASS inspection ${viewport.label} ${viewport.width}x${viewport.height}: scrollWidth=${layout.scrollWidth}, lien preuve dans viewport\n`);
+  }
+
+  const responsesBeforeOutage = missionResponses.length;
   await setSyntheticRuntimeState({ available: false });
   const staleBody = await waitForPageText(page, "Les données de la dernière lecture sont conservées et peuvent être périmées.");
   assert(staleBody.includes("Synthetic browser proof mission"), "Les données de la dernière lecture ne sont pas conservées hors ligne.");
+  await waitForCondition(() => missionResponses.slice(responsesBeforeOutage).some(({ status }) => status === 503),
+    "Réponse 503 après mise hors ligne du runtime");
   const staleGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
-  assert(staleGeneratedAt === reloadedGeneratedAt, "L'indisponibilité a remplacé le timestamp de la dernière lecture valide.");
+  await delay(1_200);
+  const stillStaleGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
+  assert(staleGeneratedAt === stillStaleGeneratedAt && staleGeneratedAt,
+    "Après un HTTP 503, le catalogue n'a pas conservé la date du dernier succès.");
   process.stdout.write("PASS source indisponible: mission conservée et marquée potentiellement périmée\n");
 
-  await setSyntheticRuntimeState({ available: true, status: "running", attemptCount: 3 });
-  const recoveredBody = await waitForPageText(page, "Tentative 3");
+  await setSyntheticRuntimeState({ available: true });
+  const recoveredBody = await waitForPageText(page, "Lecture en direct");
   assert(recoveredBody.includes("Lecture en direct"), "Le cockpit n'est pas revenu en direct après la reprise du mock.");
   assert(!recoveredBody.includes("peuvent être périmées"), "L'indication de péremption n'a pas été retirée après une nouvelle lecture.");
   const recoveredGeneratedAt = await evaluate(page, "document.querySelector('[data-testid=\"catalog-generated-at\"]')?.dateTime");
   assert(Date.parse(recoveredGeneratedAt) > Date.parse(staleGeneratedAt), "Le timestamp du catalogue n'a pas progressé après la reprise.");
-  process.stdout.write("PASS retour de la source: état retrying remplacé par running, tentative 3\n");
+  process.stdout.write("PASS retour de la source: catalogue actualisé et données de reprise conservées\n");
 
   const externalRequests = [...pageUrls].filter((value) => {
     const host = new URL(value).hostname;
@@ -406,7 +484,7 @@ async function runBrowserAssertions() {
 async function waitForCondition(predicate, label, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (predicate()) return;
+    if (await predicate()) return;
     await delay(100);
   }
   throw new Error(`${label}: délai dépassé.`);
@@ -441,6 +519,7 @@ async function restoreViteEnvironment() {
 async function run() {
   await assertPortsClosed("avant démarrage");
   profileRoot = await mkdtemp(join(tmpdir(), "c6-chrome-profile-"));
+  screenshotRoot = await mkdtemp(join(tmpdir(), "c6-cockpit-screenshots-"));
   const env = {
     C6_PROOF_RUNTIME_TOKEN: runtimeToken,
   };
@@ -484,6 +563,11 @@ try {
   await assertPortsClosed("après arrêt").catch((error) => { failure ??= error; });
   if (profileRoot) await rm(profileRoot, { recursive: true, force: true });
   if (viteEnvironmentRoot) await rm(viteEnvironmentRoot, { recursive: true, force: true });
+  if (screenshotRoot && process.env.C6_KEEP_SCREENSHOTS === "1") {
+    process.stdout.write(`SCREENSHOTS ${screenshotRoot}\n`);
+  } else if (screenshotRoot) {
+    await rm(screenshotRoot, { recursive: true, force: true });
+  }
 }
 
 if (failure) process.exitCode = 1;

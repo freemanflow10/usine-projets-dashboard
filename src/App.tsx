@@ -29,7 +29,9 @@ export default function App(): ReactElement {
     missions,
     missionConnection,
     catalogGeneratedAt,
+    missionDetails,
     authenticateMissions,
+    loadMissionDetail,
     logoutMissions,
     approveDock,
     resetDemo,
@@ -119,8 +121,10 @@ export default function App(): ReactElement {
           missions={missions}
           connection={missionConnection}
         catalogGeneratedAt={catalogGeneratedAt}
+        missionDetails={missionDetails}
           onAuthenticate={authenticateMissions}
           onLogout={logoutMissions}
+        onLoadDetail={loadMissionDetail}
         />
 
         <div className="mt-8 grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start">
