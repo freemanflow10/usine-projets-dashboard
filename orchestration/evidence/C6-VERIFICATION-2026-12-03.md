@@ -112,6 +112,8 @@ La projection C6 actuelle expose seulement `missionId`, `projectId`, `title`, `s
 
 ## Reprise des critères interruption/preuve — prévol du 2026-12-03
 
+> État historique au moment de ce prévol. La section « Extension minimale proposée (contrat v2, non implémentée) » ci-dessous a été réalisée depuis dans le lot C6; la vérification finale se trouve dans « Implémentation v2 et preuve navigateur ».
+
 Prévol effectué depuis C6 `6a9667092e66478f8f7e484dc1491af043ab6f4c`; worktree propre. C4 lu en lecture seule à `e8170c8f15c1407150a42acab3f31c85fa675ebb`; son worktree est resté propre et inchangé.
 
 ### Constat de compatibilité
@@ -131,3 +133,24 @@ Prévol effectué depuis C6 `6a9667092e66478f8f7e484dc1491af043ab6f4c`; worktree
 ### Décision et dépendance
 
 Pas de code ni de faux scénario navigateur ajouté pour ces deux critères : l'implémentation sûre nécessite d'abord une projection v2 fournie par C4 (ou une décision explicite d'ajouter un adaptateur HTTP MCP au périmètre C4), puis une décision d'autorisation par projet et une configuration de dépôt canonique. Ces changements dépassent le worktree C6 autorisé dans cette reprise. La preuve navigateur C6 déjà enregistrée établit seulement le parcours local v1, le stale state et le retour synthétique `retrying → running`; elle ne ferme ni l'événement runtime réel ni la navigation projet→preuve. C6 reste ouvert. Prochaine étape testable : faire approuver/implémenter le contrat runtime v2 côté C4, puis intégrer son endpoint C6 et rejouer les cas positifs/négatifs ci-dessus avec runtime synthétique réel.
+
+### Implémentation v2 et preuve navigateur — 2026-12-03
+
+État : implémentation C6 complète dans deux branches locales, en attente d'une revue formelle indépendante. Aucun push, PR ni déploiement.
+
+- Gateway `agent-architecture`, base `3823dfb188330d300dab03ec257a7793c4aaa1b6`, branche `codex/c6-secure-readonly-gateway`, commit v2 `c10f6e2f1797f7d1502f71ca84900d9d7c105db5`.
+- Cockpit, base avant l'extension `8fbd0f85584de866e56826ddf2fc7b6eab481e29`, branche `codex/c6-cockpit-ui`, commit code `2643535a236a099bfff54a5f50406ae0d7d14a0d`.
+- Le contrat [COCKPIT-READ-API-V2.md](../../../../c6-secure-readonly-gateway/agent-architecture/docs/COCKPIT-READ-API-V2.md) ajoute des routes de lecture v2 sans changer les formes v1. Le gateway exige une allowlist de projets non vide, filtre SQLite avant tri/pagination/curseur, vérifie le projet avant le détail, et renvoie le même 404 pour mission absente ou non autorisée. La preuve est `null` par défaut; un lien n'est construit qu'à partir d'un commit SHA réel et d'un dépôt GitHub canonique configuré pour le projet autorisé.
+- Le cockpit charge le détail uniquement à la demande authentifiée. La projection retire les identifiants internes des événements/tentatives et n'expose que les numéros d'essai, fournisseurs validés, état, dates et types d'événement. Elle ne transmet ni prompt, résultat complet, token, session, chemin absolu, payload ou identifiant arbitraire. Les champs non connus restent `unknown`/absents; les liens externes ne sont ouverts que par clic utilisateur.
+- Le scénario d'intégration gateway réutilise le service et SQLite temporaires : mission interrompue, redémarrage/reprise, événements persistés `task.interrupted` et `task.requeued`, tentative 2 terminée, commit du livrable observé, zéro nouveau démarrage fournisseur dupliqué. Sortie observée : `attempts=2; duplicateStarts=0; initialize-to-terminal=268ms`.
+- Le runner Chrome/CDP v2 vérifie l'écran sans session, le login synthétique, le cookie `__Host-` Secure/HttpOnly/SameSite Strict, son envoi après reload, le GET catalogue v2 authentifié HTTP 200, le détail v2 HTTP 200, les événements `task.interrupted → task.requeued`, la reprise confirmée et le lien commit canonique synthétique. Il garde le lien sans le suivre; le navigateur n'a effectué aucune requête hors loopback.
+- L'échec du runtime (503) conserve le snapshot et son `generatedAt` après le premier 503 et un poll supplémentaire; au retour, le catalogue redevient live et son horodatage avance.
+- Inspection visuelle des captures Chrome (ensuite supprimées du dossier temporaire) et assertions : mobile `390×844`, `scrollWidth=390`; tablette `768×1024`, `scrollWidth=768`; bureau `1440×1100`, `scrollWidth=1440`. Le lien de preuve reste dans le viewport à chaque largeur.
+
+Contrôles du cockpit final : `pnpm exec node --test tests/missionCatalogState.test.ts` — 5/5; `pnpm test:server` — 4/4; `pnpm exec tsc --ignoreConfig --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --allowImportingTsExtensions --types node server/runtimeMissions.ts server/missionSessions.ts server/runtimeMissions.test.ts` — code 0; `pnpm run lint` — code 0 sans avertissement; `pnpm run build` — code 0; `pnpm exec node --check orchestration/evidence/run-c6-browser-proof.mjs` et `pnpm exec node --check orchestration/evidence/c6-runtime-mock.mjs` — code 0; `git diff --check` — code 0. Le runner navigateur final `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` — code 0, toutes assertions PASS, ports 4176/8787/8791 fermés après arrêt.
+
+Le gateway avait également passé sa suite complète au commit `c10f6e2f1797f7d1502f71ca84900d9d7c105db5` : 57 fichiers, 690 tests passés, 52 ignorés, ainsi que typecheck, build et scénario d'intégration ciblé. Ces mesures décrivent des fixtures synthétiques locales; elles ne mesurent pas la production. L'allowlist actuelle est partagée par tout détenteur du Bearer runtime : ce contrat ne crée pas une identité utilisateur ni des ACL par personne.
+
+Empreinte SHA-256 du patch v2 du cockpit (11 fichiers applicatifs/tests/runner entre `8fbd0f85584de866e56826ddf2fc7b6eab481e29` et `2643535a236a099bfff54a5f50406ae0d7d14a0d`) : `ca4e9506a5e2a742f227ee32d544fd4640371009af0ef5d26916af75a1f4a018`.
+
+Rejeu final après intégration du HEAD `2643535a236a099bfff54a5f50406ae0d7d14a0d` : `pnpm exec node orchestration/evidence/run-c6-browser-proof.mjs` code 0; toutes assertions login, session post-reload, v2, interruption/reprise, preuve, stale/recovery, trois largeurs et ports fermés PASS. Le contrôle TypeScript strict ciblé et `pnpm test:server` ont aussi été relancés après le refactor final et sont verts.
