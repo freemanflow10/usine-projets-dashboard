@@ -126,7 +126,7 @@ Prévol effectué depuis C6 `6a9667092e66478f8f7e484dc1491af043ab6f4c`; worktree
 
 1. Préserver `/v1/missions`, `/api/missions` et le rendu v1 sans changement. Ajouter une lecture de détail explicitement versionnée, par exemple `GET /v2/missions/{missionId}/cockpit`, strictement en lecture seule; le relais C6 correspondant doit être une route distincte et ne jamais faire de repli silencieux vers v1.
 2. Autoriser les projets par une allowlist serveur explicite `projectId → repositoryId + origine canonique HTTPS`. Le endpoint vérifie l'autorisation avant la lecture et revalide que le `projectId` runtime correspond à la mission demandée; il renvoie 404 pour mission absente ou non autorisée. Avec la session actuelle, cette règle autorise explicitement l'ensemble configuré à tout détenteur du mot de passe partagé; une permission distincte par personne nécessiterait aussi une identité utilisateur, absente aujourd'hui.
-3. V2 ne renvoie que le résumé nécessaire, une `recoveryEvidence` compacte calculée sur les événements durables (`task.interrupted` et `task.requeued`, avec leurs IDs, timestamps et `attemptId`), et un `proofRef` `{ repositoryId, commitSha }` quand `deliverableCommit` existe. Si l'événement est absent, l'historique indisponible/tronqué ou l'association d'essai non démontrable, renvoyer `unknown`, jamais déduire la reprise de `status=retrying/running`.
+3. V2 ne renvoie que le résumé nécessaire, une `recoveryEvidence` compacte calculée sur les événements durables (`task.interrupted` et `task.requeued`), et un `proofRef` `{ repositoryId, commitSha }` quand `deliverableCommit` existe. Les événements HTTP ne gardent que `missionId`, type, date et `attemptNo`; l'ID d'événement source et `attemptId` restent internes à la corrélation et sont retirés avant transmission. Si l'événement est absent, l'historique indisponible/tronqué ou l'association d'essai non démontrable, renvoyer `unknown`, jamais déduire la reprise de `status=retrying/running`.
 4. C6 ne construit un lien qu'à partir du `repositoryId` autorisé et de l'origine canonique configurée côté serveur, après validation stricte du SHA. Aucun `href` arbitraire fourni par le runtime, chemin local, `reviewFiles`, prompt, message d'erreur détaillé, résultat ni secret n'est renvoyé au navigateur. Le lien mène au commit canonique; l'accès au dépôt reste soumis aux droits déjà détenus par le navigateur.
 5. Conditions d'acceptation : v1 reste byte-shape compatible; projet autorisé + preuve réelle ouvre la destination canonique; autre projet/SHA invalide/URL injection échoue fermé; événement `task.interrupted` absent ou mal corrélé n'affiche jamais « reprise confirmée »; événement réel issu d'une mission synthétique interrompue puis redémarrée est affiché avec ses timestamps; aucun prompt/résultat/chemin local ne figure dans les réponses ou traces navigateur.
 
@@ -163,3 +163,25 @@ Demandes enregistrées le 2026-12-03, toutes deux arrêtées avant revue du code
 - Cockpit : `2026-12-03-codex-c6-cockpit-v2-recovery-events-and-proof--94591d1`, base `8fbd0f85584de866e56826ddf2fc7b6eab481e29`, head `94591d1d4a55a1387e812ffa2521e6b4587886b6`.
 
 C6 reste **En cours** jusqu'à l'obtention et au traitement de revues indépendantes avec verdict sur les deux commits. Aucune soumission, publication, PR ou fusion n'a été tentée.
+
+## Correctifs C6 cockpit UI après revue — 2026-12-04
+
+Base UI examinée : `eadda22feee20067d52c14cb9d8111227537422c`, branche `codex/c6-cockpit-ui`; worktree propre au démarrage. Aucun changement dans le worktree gateway.
+
+- Le verrouillage masque le catalogue, l'horodatage et les détails avant l'appel de logout, désactive les polls jusqu'à une authentification réussie, annule les requêtes en vol et augmente un epoch. Les réponses catalogue et détail avec un epoch ancien sont ignorées; le reducer refuse aussi une action catalogue tardive. Un échec HTTP/réseau de révocation apparaît dans le cockpit avec une action de nouvelle tentative.
+- Le bouton `Verrouiller` reste affiché quand le relais est hors ligne si le dernier catalogue ou un détail reste visible. Un nouveau résumé catalogue qui ne correspond plus au résumé du détail marque celui-ci périmé et expose `Actualiser le détail`.
+- Le relais transforme l'`attemptId` runtime validé en `attemptNo` numérique et ne transmet ni `attemptId` ni l'identifiant d'événement source. Le test vérifie la réponse HTTP réelle : type, date et `attemptNo` sont présents; `attemptId` et la chaîne brute `missionId:attemptNo` sont absents.
+- Un 404 détail du runtime devient le même code générique `MISSIONS_DETAIL_NOT_FOUND_OR_INACCESSIBLE`; la réponse ne contient ni identifiant ni message amont. Les 5xx restent `503 MISSIONS_SOURCE_UNAVAILABLE`, distincts de l'état cockpit `notAvailable` affichant « Détail introuvable ou inaccessible pour cette session ».
+
+### Contrôles ciblés
+
+- `pnpm exec node --test tests/missionCatalogState.test.ts` — code 0, 7/7.
+- `pnpm run test:server` — code 0, 4/4.
+- `pnpm run lint` — code 0, aucune alerte après suppression d'une dépendance React devenue inutile.
+- `pnpm exec tsc --noEmit -p tsconfig.app.json` — code 0.
+- `pnpm exec tsc --ignoreConfig --noEmit --target es2023 --lib es2023 --types node --module esnext --moduleResolution bundler --allowImportingTsExtensions --verbatimModuleSyntax --strict --skipLibCheck --noUnusedLocals --noUnusedParameters --erasableSyntaxOnly --noFallthroughCasesInSwitch server/*.ts` — code 0.
+- `git diff --check` — code 0.
+
+Deux premières formulations du typecheck serveur n'ont pas compilé le code : TypeScript 7 a d'abord renvoyé TS5112 lorsque des fichiers étaient passés avec un `tsconfig.json` présent; une variante `NodeNext` a ensuite échoué sur des imports `.ts` résolus en mode Bundler. La vérification finale ci-dessus utilise le mode de résolution du projet et passe.
+
+Limites : contrôles locaux synthétiques; aucun test navigateur n'a été relancé pour ces changements UI et aucune donnée staging/production n'a été utilisée. C6 reste **En cours** en attente des revues indépendantes requises; aucun push, PR ou merge.

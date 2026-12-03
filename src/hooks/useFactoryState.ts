@@ -9,6 +9,7 @@ import {
   parseMissionDetail,
   parseMissionCatalog,
   reduceMissionCatalogState,
+  reconcileMissionDetails,
 } from "./missionCatalogState";
 import type { MissionConnectionStatus, MissionDetailState } from "./missionCatalogState";
 
@@ -27,6 +28,7 @@ export interface FactoryController {
   missionConnection: MissionConnectionStatus;
   catalogGeneratedAt: string | null;
   missionDetails: Record<string, MissionDetailState>;
+  logoutError: string | null;
   authenticateMissions: (password: string) => Promise<boolean>;
   loadMissionDetail: (missionId: string) => Promise<void>;
   logoutMissions: () => Promise<void>;
@@ -69,10 +71,29 @@ export function useFactoryState(): FactoryController {
     initialMissionCatalogState(API_BASE ? "offline" : "mock"),
   );
   const [missionDetails, setMissionDetails] = useState<Record<string, MissionDetailState>>({});
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   const lastLive = useRef<FactoryState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const missionAbortRef = useRef<AbortController | null>(null);
   const detailAbortRef = useRef(new Map<string, AbortController>());
+  const missionEpochRef = useRef(0);
+  const logoutRequestRef = useRef(0);
+  const missionAccessAllowedRef = useRef(true);
+  const latestMissionsRef = useRef<FactoryMissionSummary[]>([]);
+
+  const lockMissionAccess = useCallback((): void => {
+    missionAccessAllowedRef.current = false;
+    missionEpochRef.current += 1;
+    logoutRequestRef.current += 1;
+    latestMissionsRef.current = [];
+    missionAbortRef.current?.abort();
+    missionAbortRef.current = null;
+    for (const controller of detailAbortRef.current.values()) controller.abort();
+    detailAbortRef.current.clear();
+    dispatchMissionCatalog({ type: "locked", epoch: missionEpochRef.current });
+    setMissionDetails({});
+    setLogoutError(null);
+  }, []);
 
   const poll = useCallback(async () => {
     if (!API_BASE) return;
@@ -105,7 +126,8 @@ export function useFactoryState(): FactoryController {
   }, []);
 
   const pollMissions = useCallback(async (): Promise<boolean> => {
-    if (!API_BASE) return false;
+    if (!API_BASE || !missionAccessAllowedRef.current) return false;
+    const epoch = missionEpochRef.current;
     missionAbortRef.current?.abort();
     const ac = new AbortController();
     missionAbortRef.current = ac;
@@ -119,54 +141,80 @@ export function useFactoryState(): FactoryController {
         credentials: "include",
         signal: ac.signal,
       });
+      if (epoch !== missionEpochRef.current || missionAbortRef.current !== ac) return false;
       if (response.status === 401) {
-        dispatchMissionCatalog({ type: "locked" });
-        setMissionDetails({});
+        lockMissionAccess();
         return false;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const snapshot = parseMissionCatalog(await response.json());
-      dispatchMissionCatalog({ type: "received", snapshot });
+      if (epoch !== missionEpochRef.current || missionAbortRef.current !== ac) return false;
+      latestMissionsRef.current = snapshot.missions;
+      dispatchMissionCatalog({ type: "received", epoch, snapshot });
+      setMissionDetails((current) => reconcileMissionDetails(current, snapshot.missions));
       return true;
     } catch (error) {
+      if (epoch !== missionEpochRef.current || missionAbortRef.current !== ac) return false;
       if ((error as Error).name === "AbortError" && ac.signal.reason?.name !== "TimeoutError") return false;
-      dispatchMissionCatalog({ type: "sourceUnavailable" });
+      dispatchMissionCatalog({ type: "sourceUnavailable", epoch });
       return false;
     } finally {
       window.clearTimeout(timeout);
     }
-  }, []);
+  }, [lockMissionAccess]);
 
   const loadMissionDetail = useCallback(async (missionId: string): Promise<void> => {
-    if (!API_BASE) return;
+    if (!API_BASE || !missionAccessAllowedRef.current) return;
+    const epoch = missionEpochRef.current;
     detailAbortRef.current.get(missionId)?.abort();
     const controller = new AbortController();
     detailAbortRef.current.set(missionId, controller);
-    setMissionDetails((current) => ({ ...current, [missionId]: { status: "loading", detail: current[missionId]?.detail } }));
+    setMissionDetails((current) => ({
+      ...current,
+      [missionId]: {
+        status: "loading",
+        detail: current[missionId]?.detail,
+        stale: current[missionId]?.stale,
+      },
+    }));
+
+    function isCurrentRequest(): boolean {
+      return epoch === missionEpochRef.current && detailAbortRef.current.get(missionId) === controller;
+    }
+
     try {
       const response = await fetch(`${API_BASE}/api/missions/v2/${encodeURIComponent(missionId)}`, {
         headers: { Accept: "application/json" },
         credentials: "include",
         signal: controller.signal,
       });
+      if (!isCurrentRequest()) return;
       if (response.status === 401) {
-        dispatchMissionCatalog({ type: "locked" });
-        setMissionDetails({});
+        lockMissionAccess();
+        return;
+      }
+      if (response.status === 404) {
+        setMissionDetails((current) => ({ ...current, [missionId]: { status: "notAvailable" } }));
         return;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const detail: FactoryMissionDetail = parseMissionDetail(await response.json(), missionId);
-      setMissionDetails((current) => ({ ...current, [missionId]: { status: "ready", detail } }));
+      if (!isCurrentRequest()) return;
+      const currentState = reconcileMissionDetails({ [missionId]: { status: "ready", detail } }, latestMissionsRef.current)[missionId];
+      setMissionDetails((current) => ({ ...current, [missionId]: currentState ?? { status: "ready", detail, stale: true } }));
     } catch (error) {
-      if ((error as Error).name === "AbortError") return;
+      if ((error as Error).name === "AbortError" || !isCurrentRequest()) return;
       setMissionDetails((current) => ({ ...current, [missionId]: { status: "error" } }));
     } finally {
       if (detailAbortRef.current.get(missionId) === controller) detailAbortRef.current.delete(missionId);
     }
-  }, []);
+  }, [lockMissionAccess]);
 
   const authenticateMissions = useCallback(async (password: string): Promise<boolean> => {
     if (!API_BASE) return false;
+    const epoch = missionEpochRef.current;
+    logoutRequestRef.current += 1;
+    setLogoutError(null);
     try {
       const response = await fetch(`${API_BASE}/api/missions/session`, {
         method: "POST",
@@ -177,28 +225,31 @@ export function useFactoryState(): FactoryController {
         credentials: "include",
         body: JSON.stringify({ password }),
       });
+      if (epoch !== missionEpochRef.current) return false;
       if (!response.ok) return false;
+      missionAccessAllowedRef.current = true;
       return await pollMissions();
     } catch {
-      dispatchMissionCatalog({ type: "sourceUnavailable" });
       return false;
     }
   }, [pollMissions]);
 
   const logoutMissions = useCallback(async (): Promise<void> => {
+    lockMissionAccess();
+    const requestId = logoutRequestRef.current;
     if (!API_BASE) return;
     try {
-      await fetch(`${API_BASE}/api/missions/session/logout`, {
+      const response = await fetch(`${API_BASE}/api/missions/session/logout`, {
         method: "POST",
         credentials: "include",
-      }).catch(() => undefined);
-    } finally {
-      dispatchMissionCatalog({ type: "locked" });
-      for (const controller of detailAbortRef.current.values()) controller.abort();
-      detailAbortRef.current.clear();
-      setMissionDetails({});
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    } catch {
+      if (requestId === logoutRequestRef.current) {
+        setLogoutError("Données masquées localement, mais le serveur n’a pas confirmé la révocation. La session peut encore être valide; réessayez lorsque la passerelle répond.");
+      }
     }
-  }, []);
+  }, [lockMissionAccess]);
 
   useEffect(() => {
     if (!API_BASE) return;
@@ -274,6 +325,7 @@ export function useFactoryState(): FactoryController {
     missionConnection: missionCatalog.connection,
     catalogGeneratedAt: missionCatalog.generatedAt,
     missionDetails,
+    logoutError,
     authenticateMissions,
     loadMissionDetail,
     logoutMissions,

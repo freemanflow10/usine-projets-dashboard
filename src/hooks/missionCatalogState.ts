@@ -16,28 +16,33 @@ export interface MissionCatalogSnapshot {
 }
 
 export interface MissionDetailState {
-  status: "loading" | "error" | "ready";
+  status: "loading" | "error" | "notAvailable" | "ready";
   detail?: FactoryMissionDetail;
+  stale?: boolean;
 }
 
 export interface MissionCatalogState {
   missions: FactoryMissionSummary[];
   connection: MissionConnectionStatus;
   generatedAt: string | null;
+  epoch: number;
 }
 
 export type MissionCatalogAction =
-  | { type: "received"; snapshot: MissionCatalogSnapshot }
-  | { type: "sourceUnavailable" }
-  | { type: "locked" };
+  | { type: "received"; epoch: number; snapshot: MissionCatalogSnapshot }
+  | { type: "sourceUnavailable"; epoch: number }
+  | { type: "locked"; epoch: number };
 
 const VALID_MISSION_STATUS: readonly MissionStatus[] = [
   "preparing", "queued", "running", "retrying", "succeeded", "failed", "cancelled",
 ];
 const REVIEW_LEVELS = ["none", "light", "cross", "full"] as const;
 
-export function initialMissionCatalogState(connection: MissionConnectionStatus): MissionCatalogState {
-  return { missions: [], connection, generatedAt: null };
+export function initialMissionCatalogState(
+  connection: MissionConnectionStatus,
+  epoch = 0,
+): MissionCatalogState {
+  return { missions: [], connection, generatedAt: null, epoch };
 }
 
 export function reduceMissionCatalogState(
@@ -46,16 +51,50 @@ export function reduceMissionCatalogState(
 ): MissionCatalogState {
   switch (action.type) {
     case "received":
+      if (action.epoch !== state.epoch) return state;
       return {
         missions: action.snapshot.missions,
         connection: "live",
         generatedAt: action.snapshot.generatedAt,
+        epoch: state.epoch,
       };
     case "sourceUnavailable":
-      return { ...state, connection: "offline" };
+      return action.epoch === state.epoch ? { ...state, connection: "offline" } : state;
     case "locked":
-      return initialMissionCatalogState("locked");
+      return action.epoch < state.epoch
+        ? state
+        : initialMissionCatalogState("locked", action.epoch);
   }
+}
+
+export function reconcileMissionDetails(
+  details: Record<string, MissionDetailState>,
+  missions: readonly FactoryMissionSummary[],
+): Record<string, MissionDetailState> {
+  const summaries = new Map(missions.map((mission) => [mission.missionId, mission]));
+  const reconciled = { ...details };
+
+  for (const [missionId, state] of Object.entries(details)) {
+    if (!state.detail) continue;
+    const latest = summaries.get(missionId);
+    const stale = latest === undefined || !sameMissionSummary(state.detail.mission, latest);
+    if (state.stale !== stale) reconciled[missionId] = { ...state, stale };
+  }
+
+  return reconciled;
+}
+
+function sameMissionSummary(left: FactoryMissionSummary, right: FactoryMissionSummary): boolean {
+  return left.missionId === right.missionId
+    && left.projectId === right.projectId
+    && left.title === right.title
+    && left.role === right.role
+    && left.status === right.status
+    && left.provider === right.provider
+    && left.attemptCount === right.attemptCount
+    && left.reviewLevel === right.reviewLevel
+    && left.updatedAt === right.updatedAt
+    && left.proofAvailable === right.proofAvailable;
 }
 
 export function parseMissionCatalog(payload: unknown): MissionCatalogSnapshot {
@@ -164,12 +203,19 @@ function parseEvent(value: unknown, missionId: string, index: number): FactoryMi
     || typeof value.kind !== "string"
     || !/^task\.[a-z.]+$/.test(value.kind)
     || typeof value.createdAt !== "string"
-    || !Number.isFinite(Date.parse(value.createdAt))) {
+    || !Number.isFinite(Date.parse(value.createdAt))
+    || (value.attemptNo !== null
+      && (!Number.isSafeInteger(value.attemptNo)
+        || (value.attemptNo as number) < 1
+        || (value.attemptNo as number) > 99_999))) {
     throw new Error("Événement de mission invalide");
   }
-  const attemptNo = value.attemptId === null ? null : parseAttemptNumber(value.attemptId, missionId);
-  if (value.attemptId !== null && attemptNo === null) throw new Error("Tentative événement invalide");
-  return { id: `event-${index}`, kind: value.kind, createdAt: value.createdAt, attemptNo };
+  return {
+    id: `event-${index}`,
+    kind: value.kind,
+    createdAt: value.createdAt,
+    attemptNo: value.attemptNo as number | null,
+  };
 }
 
 function parseRecoveryEvidence(value: unknown): FactoryMissionRecoveryEvidence {
@@ -221,12 +267,6 @@ function parseProof(value: unknown): FactoryMissionProof | null {
   return { repositoryId: value.repositoryId, commitSha: value.commitSha, href: url.href };
 }
 
-function parseAttemptNumber(value: unknown, missionId: string): number | null {
-  if (typeof value !== "string") return null;
-  const match = value.match(/^([0-9a-f-]{36}):([1-9]\d{0,4})$/i);
-  if (match?.[1]?.toLowerCase() !== missionId.toLowerCase()) return null;
-  return Number(match[2]);
-}
 
 function optionalIsoDate(value: unknown): value is string | null {
   return value === null || (typeof value === "string" && Number.isFinite(Date.parse(value)));

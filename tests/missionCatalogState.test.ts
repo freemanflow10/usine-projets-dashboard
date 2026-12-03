@@ -4,6 +4,7 @@ import {
   initialMissionCatalogState,
   parseMissionCatalog,
   parseMissionDetail,
+  reconcileMissionDetails,
   reduceMissionCatalogState,
 } from "../src/hooks/missionCatalogState.ts";
 
@@ -33,8 +34,8 @@ const missionDetail = {
     { id: "223e4567-e89b-12d3-a456-426614174002", missionId: mission.missionId, attemptNo: 2, provider: "claude", status: "succeeded", startedAt: generatedAt, finishedAt: generatedAt, fidelity: "observed" },
   ],
   events: [
-    { id: "123e4567-e89b-12d3-a456-426614174001", missionId: mission.missionId, kind: "task.interrupted", createdAt: generatedAt, attemptId: `${mission.missionId}:1` },
-    { id: "123e4567-e89b-12d3-a456-426614174002", missionId: mission.missionId, kind: "task.requeued", createdAt: generatedAt, attemptId: `${mission.missionId}:1` },
+    { id: "123e4567-e89b-12d3-a456-426614174001", missionId: mission.missionId, kind: "task.interrupted", createdAt: generatedAt, attemptNo: 1 },
+    { id: "123e4567-e89b-12d3-a456-426614174002", missionId: mission.missionId, kind: "task.requeued", createdAt: generatedAt, attemptNo: 1 },
   ],
   recoveryEvidence: {
     status: "confirmed", interruptedAt: generatedAt, requeuedAt: generatedAt,
@@ -49,8 +50,9 @@ const missionDetail = {
 
 test("keeps the last good catalogue and timestamp while marking its source unavailable", () => {
   const snapshot = parseMissionCatalog({ cockpitContractVersion: 2, generatedAt, missions: [mission] });
-  const live = reduceMissionCatalogState(initialMissionCatalogState("offline"), { type: "received", snapshot });
-  const stale = reduceMissionCatalogState(live, { type: "sourceUnavailable" });
+  const initial = initialMissionCatalogState("offline");
+  const live = reduceMissionCatalogState(initial, { type: "received", epoch: initial.epoch, snapshot });
+  const stale = reduceMissionCatalogState(live, { type: "sourceUnavailable", epoch: live.epoch });
 
   assert.equal(live.connection, "live");
   assert.equal(live.generatedAt, generatedAt);
@@ -61,13 +63,15 @@ test("keeps the last good catalogue and timestamp while marking its source unava
 
 test("replaces a stale catalogue on recovery and clears it when access is locked", () => {
   const retrying = parseMissionCatalog({ cockpitContractVersion: 2, generatedAt, missions: [mission] });
-  const live = reduceMissionCatalogState(initialMissionCatalogState("offline"), { type: "received", snapshot: retrying });
+  const initial = initialMissionCatalogState("offline");
+  const live = reduceMissionCatalogState(initial, { type: "received", epoch: initial.epoch, snapshot: retrying });
   const newGeneratedAt = "2026-12-03T03:02:00.000Z";
   const recovered = reduceMissionCatalogState(live, {
     type: "received",
+    epoch: live.epoch,
     snapshot: { generatedAt: newGeneratedAt, missions: [{ ...mission, status: "running", attemptCount: 3 }] },
   });
-  const locked = reduceMissionCatalogState(recovered, { type: "locked" });
+  const locked = reduceMissionCatalogState(recovered, { type: "locked", epoch: recovered.epoch + 1 });
 
   assert.equal(live.missions[0]?.status, "retrying");
   assert.equal(recovered.missions[0]?.status, "running");
@@ -90,6 +94,40 @@ test("parses the versioned interruption, retry and canonical proof projection", 
   ]);
   assert.equal(parsed.attempts.length, 2);
   assert.equal(parsed.proof?.href, missionDetail.proof.href);
+});
+
+test("marks open details stale when the latest summary changes", () => {
+  const detail = parseMissionDetail(missionDetail, mission.missionId);
+  const latestDetailSummary = parseMissionCatalog({
+    cockpitContractVersion: 2,
+    generatedAt,
+    missions: [missionDetail.task],
+  }).missions[0];
+  assert.ok(latestDetailSummary);
+  const details = { [mission.missionId]: { status: "ready" as const, detail } };
+  const changedSummary = { ...latestDetailSummary, status: "running" as const, attemptCount: 3 };
+
+  const stale = reconcileMissionDetails(details, [changedSummary]);
+  assert.equal(stale[mission.missionId]?.stale, true);
+  assert.equal(stale[mission.missionId]?.detail?.mission.status, "succeeded");
+
+  const refreshed = reconcileMissionDetails(stale, [latestDetailSummary]);
+  assert.equal(refreshed[mission.missionId]?.stale, false);
+});
+
+test("ignores a catalogue response that arrives after local access is locked", () => {
+  const initial = initialMissionCatalogState("live");
+  const locked = reduceMissionCatalogState(initial, { type: "locked", epoch: initial.epoch + 1 });
+  const lateResponse = reduceMissionCatalogState(locked, {
+    type: "received",
+    epoch: initial.epoch,
+    snapshot: { generatedAt, missions: [mission] },
+  });
+  const lateFailure = reduceMissionCatalogState(lateResponse, { type: "sourceUnavailable", epoch: initial.epoch });
+
+  assert.equal(lateFailure.connection, "locked");
+  assert.deepEqual(lateFailure.missions, []);
+  assert.equal(lateFailure.generatedAt, null);
 });
 
 test("rejects wrong mission ids and arbitrary proof destinations", () => {

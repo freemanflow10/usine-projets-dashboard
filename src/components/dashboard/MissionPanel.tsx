@@ -10,6 +10,7 @@ interface MissionPanelProps {
   connection: MissionConnectionStatus;
   catalogGeneratedAt: string | null;
   missionDetails: Record<string, MissionDetailState>;
+  logoutError: string | null;
   onAuthenticate: (password: string) => Promise<boolean>;
   onLogout: () => Promise<void>;
   onLoadDetail: (missionId: string) => Promise<void>;
@@ -52,6 +53,7 @@ export default function MissionPanel({
   connection,
   catalogGeneratedAt,
   missionDetails,
+  logoutError,
   onAuthenticate,
   onLogout,
   onLoadDetail,
@@ -59,6 +61,9 @@ export default function MissionPanel({
   const [loginError, setLoginError] = useState(false);
   const [expandedMissionId, setExpandedMissionId] = useState<string | null>(null);
   const runningCount = missions.filter((mission) => mission.status === "running").length;
+  const hasVisibleMissionData = missions.length > 0
+    || Object.values(missionDetails).some((detailState) => detailState.detail !== undefined);
+  const canLock = connection === "live" || (connection !== "locked" && hasVisibleMissionData);
 
   async function handleLogin(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -79,7 +84,7 @@ export default function MissionPanel({
           <h2 id="missions-title" className="mt-1 text-lg font-semibold text-white">Missions récentes</h2>
         </div>
         <div className="flex items-center gap-2">
-          {connection === "live" ? (
+          {canLock ? (
             <button
               type="button"
               onClick={() => void onLogout()}
@@ -95,6 +100,19 @@ export default function MissionPanel({
           </span>
         </div>
       </div>
+
+      {logoutError ? (
+        <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-factory-bad/25 bg-factory-bad/5 px-3 py-2 text-xs text-factory-bad">
+          <p>{logoutError}</p>
+          <button
+            type="button"
+            onClick={() => void onLogout()}
+            className="min-h-11 rounded-lg border border-factory-bad/30 px-3 py-2 font-medium hover:border-factory-bad/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          >
+            Réessayer la révocation
+          </button>
+        </div>
+      ) : null}
 
       {connection !== "locked" ? (
         <div className="mt-4 flex flex-wrap gap-2 text-xs text-factory-mut">
@@ -200,7 +218,7 @@ export default function MissionPanel({
                   {expanded ? "Masquer événements et preuve" : "Événements de reprise et preuve"}
                 </button>
                 {expanded ? (
-                  <MissionEvidencePanel missionId={mission.missionId} state={details} />
+                  <MissionEvidencePanel missionId={mission.missionId} state={details} onRefresh={onLoadDetail} />
                 ) : null}
               </li>
             );
@@ -211,12 +229,31 @@ export default function MissionPanel({
   );
 }
 
-function MissionEvidencePanel({ missionId, state }: { missionId: string; state: MissionDetailState | undefined }): ReactElement {
+interface MissionEvidencePanelProps {
+  missionId: string;
+  state: MissionDetailState | undefined;
+  onRefresh: (missionId: string) => Promise<void>;
+}
+
+function MissionEvidencePanel({ missionId, state, onRefresh }: MissionEvidencePanelProps): ReactElement {
   const detail = state?.detail;
   return (
     <div id={`mission-detail-${missionId}`} className="mt-3 min-w-0 rounded-lg border border-white/[0.08] bg-black/25 p-3 text-xs">
       {state?.status === "loading" ? <p role="status" className="text-factory-mut">Lecture des événements et de la preuve…</p> : null}
       {state?.status === "error" ? <p role="alert" className="text-factory-warn">Détail indisponible. Réessayez lorsque la passerelle répondra.</p> : null}
+      {state?.status === "notAvailable" ? <p role="status" className="text-factory-mut">Détail introuvable ou inaccessible pour cette session.</p> : null}
+      {state?.stale ? (
+        <div role="status" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-factory-warn/20 bg-factory-warn/5 px-3 py-2 text-factory-warn">
+          <p>Le résumé a changé depuis cette lecture. Ce détail est périmé.</p>
+          <button
+            type="button"
+            onClick={() => void onRefresh(missionId)}
+            className="min-h-11 rounded-lg border border-factory-warn/30 px-3 py-2 font-medium hover:border-factory-warn/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          >
+            Actualiser le détail
+          </button>
+        </div>
+      ) : null}
       {detail ? (
         <>
           {detail.consistency === "refreshing" ? (

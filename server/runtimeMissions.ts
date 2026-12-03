@@ -162,6 +162,10 @@ export async function proxyRuntimeMissions(
       signal: AbortSignal.timeout(3_000),
     });
     if (!upstream.ok) {
+      if (target.kind === "detail" && upstream.status === 404) {
+        sendJson(response, 404, { error: { code: "MISSIONS_DETAIL_NOT_FOUND_OR_INACCESSIBLE" } }, allowedOrigin);
+        return;
+      }
       sendJson(response, 503, { error: { code: "MISSIONS_SOURCE_UNAVAILABLE" } }, allowedOrigin);
       return;
     }
@@ -407,11 +411,18 @@ function toMissionEventV2(value: unknown, missionId: string): Record<string, unk
     || typeof value.kind !== "string"
     || !/^task\.[a-z.]+$/.test(value.kind)
     || !isIsoDate(value.createdAt)) throw new Error("Invalid runtime event.");
-  const attemptId = value.attemptId;
-  if (attemptId !== null && (typeof attemptId !== "string" || !new RegExp(`^${missionId}:[1-9]\\d{0,4}$`, "i").test(attemptId))) {
+  const attemptNo = value.attemptId === null ? null : parseRuntimeAttemptNumber(value.attemptId, missionId);
+  if (value.attemptId !== null && attemptNo === null) {
     throw new Error("Invalid runtime event attempt.");
   }
-  return { missionId, kind: value.kind, createdAt: value.createdAt, attemptId };
+  return { missionId, kind: value.kind, createdAt: value.createdAt, attemptNo };
+}
+
+function parseRuntimeAttemptNumber(value: unknown, missionId: string): number | null {
+  if (typeof value !== "string") return null;
+  const match = value.match(/^([0-9a-f-]{36}):([1-9]\d{0,4})$/i);
+  if (match?.[1]?.toLowerCase() !== missionId.toLowerCase()) return null;
+  return Number(match[2]);
 }
 
 function toRecoveryEvidenceV2(value: unknown): Record<string, unknown> {

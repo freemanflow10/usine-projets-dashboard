@@ -191,6 +191,7 @@ test("transmet le jeton côté serveur et ne renvoie que le résumé autorisé",
 test("relaye le détail v2 expurgé après authentification et refuse un filtre projet client", async () => {
   let upstreamCalls = 0;
   let invalidProof = false;
+  let detailStatus = 200;
   const runtime = createServer((request, response) => {
     upstreamCalls += 1;
     assert.equal(request.headers.authorization, `Bearer ${token}`);
@@ -211,6 +212,11 @@ test("relaye le détail v2 expurgé après authentification et refuse un filtre 
       repositoryPath: "/Users/private/project",
     };
     const detail = request.url === `/v2/missions/${missionId}`;
+    if (detail && detailStatus !== 200) {
+      response.writeHead(detailStatus, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ missionId, message: "sensitive upstream detail error" }));
+      return;
+    }
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify(detail ? {
       cockpitContractVersion: 2,
@@ -286,6 +292,14 @@ test("relaye le détail v2 expurgé après authentification et refuse un filtre 
   assert.deepEqual(Object.keys(detail.attempts[0]).sort(), [
     "attemptNo", "fidelity", "finishedAt", "missionId", "provider", "startedAt", "status",
   ]);
+  assert.deepEqual(detail.events[0], {
+    missionId,
+    kind: "task.interrupted",
+    createdAt: "2026-12-03T02:01:10.000Z",
+    attemptNo: 1,
+  });
+  assert.equal(detailBody.includes("attemptId"), false);
+  assert.equal(detailBody.includes(`${missionId}:1`), false);
   assert.equal(upstreamCalls, 2);
 
   const projectFilter = await fetch(`${base}/api/missions/v2?limit=1&projectId=alpha`, { headers });
@@ -296,4 +310,24 @@ test("relaye le détail v2 expurgé après authentification et refuse un filtre 
   const refusedProof = await fetch(`${base}/api/missions/v2/${missionId}`, { headers });
   assert.equal(refusedProof.status, 503);
   assert.doesNotMatch(await refusedProof.text(), /attacker|sensitive|token/);
+  assert.equal(upstreamCalls, 3);
+
+  detailStatus = 404;
+  const inaccessibleDetail = await fetch(`${base}/api/missions/v2/${missionId}`, { headers });
+  assert.equal(inaccessibleDetail.status, 404);
+  const inaccessibleBody = await inaccessibleDetail.text();
+  assert.deepEqual(JSON.parse(inaccessibleBody), {
+    error: { code: "MISSIONS_DETAIL_NOT_FOUND_OR_INACCESSIBLE" },
+  });
+  assert.doesNotMatch(inaccessibleBody, new RegExp(missionId));
+  assert.doesNotMatch(inaccessibleBody, /sensitive upstream detail error/);
+  assert.equal(upstreamCalls, 4);
+
+  detailStatus = 503;
+  const unavailableDetail = await fetch(`${base}/api/missions/v2/${missionId}`, { headers });
+  assert.equal(unavailableDetail.status, 503);
+  assert.deepEqual(JSON.parse(await unavailableDetail.text()), {
+    error: { code: "MISSIONS_SOURCE_UNAVAILABLE" },
+  });
+  assert.equal(upstreamCalls, 5);
 });
