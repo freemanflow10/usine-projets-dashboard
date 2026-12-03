@@ -2,24 +2,18 @@
 
 Date : 3 décembre 2026
 
-## Livré localement
+## État du lot
 
-- `agent-architecture` : API HTTP facultative du runtime, désactivée par défaut, liée à `127.0.0.1`, authentifiée par Bearer et limitée à une allowlist de `projectId`. Le filtre SQLite s'applique avant tri et curseur. L'API ne publie pas les prompts, résultats, sessions, usages, textes libres de revue, branches ou commits.
-- `usine-projets-dashboard` : relais serveur-à-serveur vers le runtime, écoute locale, origines localhost exactes, schéma réduit et panneau **Missions récentes** actualisé toutes les 30 secondes.
-- Retrait de `VITE_APPROVE_TOKEN`, qui aurait été intégré au bundle public. Le feu vert du quai reste une simulation locale, validée par l'origine exacte.
-- Le site GitHub Pages garde le mode maquette; aucune URL publique ne reçoit les missions.
+La revue de sécurité initiale a révélé que le proxy utilisait `Origin` comme autorisation : un client non navigateur pouvait forger cet en-tête et lire les missions. Le test existant le faisait déjà. Le contrôle `Origin` est maintenant limité au rôle CORS/CSRF; la lecture exige une authentification serveur.
 
-## Vérifications
+Le dashboard demande un secret local aléatoire (32 à 256 octets). Le serveur vérifie le secret en temps constant et délivre une session opaque de 30 minutes dans un cookie host-only `Secure; HttpOnly; SameSite=Strict`. Le jeton Bearer runtime reste côté serveur. Les sessions expirées ou déconnectées vident les missions du navigateur. Les interfaces restent locales; GitHub Pages conserve la maquette.
 
-- Runtime : `pnpm run build` réussi.
-- Runtime : `pnpm test` — 685 réussis, 52 ignorés sur 737.
-- API runtime : 11 tests ciblés réussis; filtre SQLite et curseur : 1 test réussi.
-- Cockpit : `pnpm run build`, `pnpm lint` et `pnpm run test:server` réussis; 2 tests du relais.
-- Contrôle TypeScript serveur, `node --check` et intégration locale avec faux runtime réussis.
-- `git diff --check` réussi sur les deux worktrees.
+## Vérifications récentes
 
-## État
+- Cockpit, commit source basé sur `e7e85585fa7f0227f0e7a6cf85e8ba79541985e4` : `pnpm test:server` 3/3, `pnpm run lint`, `pnpm run build` et `git diff --check` réussis.
+- Runtime, SHA `3823dfb188330d300dab03ec257a7793c4aaa1b6` : `pnpm run build` réussi; `pnpm test` 685 réussis, 52 ignorés sur 737; API cockpit 11/11; filtre SQLite avant curseur 1/1.
+- Reçus et sorties utiles : [C6-VERIFICATION-2026-12-03.md](evidence/C6-VERIFICATION-2026-12-03.md). L’empreinte SHA-256 du patch source testé y est consignée.
 
-Branches locales : `codex/c6-secure-readonly-gateway` depuis `e8170c8` et
-`codex/c6-cockpit-ui` depuis `061573f`. Revue indépendante à demander après la
-réouverture du service. Aucun push, PR ou déploiement effectué.
+## État de publication
+
+Le correctif est local et attend une nouvelle revue indépendante. Aucun push, PR ni déploiement n’a été effectué. Garder `.env.local` en mode privé; la protection du dashboard ne constitue pas une isolation contre un logiciel malveillant exécuté avec le même compte utilisateur.

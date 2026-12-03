@@ -4,7 +4,7 @@
 //
 // Routes :
 //   GET  /api/factory-state  → FactoryState complète (badge LIVE côté front).
-//   POST /api/dock/approve   → feu vert du quai, token Bearer obligatoire.
+//   POST /api/dock/approve   → feu vert du quai, simulation en mémoire.
 //   GET  /healthz            → état de l'endpoint.
 //
 // Variables d'environnement (voir `.env.example`) : NOTION_TOKEN,
@@ -15,11 +15,15 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { FactoryState } from "../src/types/factory.ts";
 import { mockFactoryState } from "../src/data/mockFactoryState.ts";
 import { fetchNotionIdeas, fetchHealthchecks, fetchRecrutMatch } from "./connectors.ts";
+import { createMissionSessions, handleMissionSessionRequest } from "./missionSessions.ts";
 import { proxyRuntimeMissions, readRuntimeMissionsConfig } from "./runtimeMissions.ts";
 
 const PORT = Number(process.env.FACTORY_PORT ?? 8787);
 const HOST = process.env.FACTORY_HOST?.trim() || "127.0.0.1";
 const RUNTIME_MISSIONS_CONFIG = readRuntimeMissionsConfig(process.env);
+const MISSION_SESSIONS = RUNTIME_MISSIONS_CONFIG === null
+  ? null
+  : createMissionSessions(RUNTIME_MISSIONS_CONFIG.loginPassword);
 
 // Feu vert du quai : mémoire volontaire, le vrai backend persiste en base.
 let quaiApproved = false;
@@ -81,7 +85,7 @@ async function handleFactoryState(res: ServerResponse): Promise<void> {
 }
 
 async function handleApprove(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (!isTrustedLocalOrigin(req.headers.origin)) {
+  if (!isAllowedDashboardOrigin(req.headers.origin)) {
     return send(res, 403, { error: { code: "LOCAL_APPROVAL_ONLY" } });
   }
   const raw = await readBody(req);
@@ -98,7 +102,7 @@ async function handleApprove(req: IncomingMessage, res: ServerResponse): Promise
   send(res, 200, { ok: true, stationId: "quai", approved: true });
 }
 
-function isTrustedLocalOrigin(origin: string | string[] | undefined): boolean {
+function isAllowedDashboardOrigin(origin: string | string[] | undefined): boolean {
   if (HOST !== "127.0.0.1" || typeof origin !== "string" || CORS_ORIGIN !== origin) return false;
   try {
     const url = new URL(origin);
@@ -146,11 +150,17 @@ const server = createServer((req, res) => {
   void (async () => {
     const url = req.url ?? "/";
     const path = url.split("?")[0] ?? "/";
-    if (path === "/api/missions") {
-      if (RUNTIME_MISSIONS_CONFIG === null) {
+    if (path === "/api/missions/session" || path === "/api/missions/session/logout") {
+      if (RUNTIME_MISSIONS_CONFIG === null || MISSION_SESSIONS === null) {
         return send(res, 503, { error: { code: "MISSIONS_READ_DISABLED" } });
       }
-      return proxyRuntimeMissions(req, res, RUNTIME_MISSIONS_CONFIG);
+      return handleMissionSessionRequest(req, res, RUNTIME_MISSIONS_CONFIG.allowedOrigins, MISSION_SESSIONS);
+    }
+    if (path === "/api/missions") {
+      if (RUNTIME_MISSIONS_CONFIG === null || MISSION_SESSIONS === null) {
+        return send(res, 503, { error: { code: "MISSIONS_READ_DISABLED" } });
+      }
+      return proxyRuntimeMissions(req, res, RUNTIME_MISSIONS_CONFIG, MISSION_SESSIONS);
     }
     if (req.method === "OPTIONS") return send(res, 204, {});
     if (req.method === "GET" && path === "/healthz") return send(res, 200, { ok: true });

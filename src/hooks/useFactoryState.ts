@@ -6,6 +6,7 @@ import type { FactoryMissionSummary, FactoryState, MissionStatus, Status, Statio
 import { mockFactoryState } from "../data/mockFactoryState";
 
 export type ConnectionStatus = "live" | "offline" | "mock";
+export type MissionConnectionStatus = ConnectionStatus | "locked";
 
 const API_BASE = (import.meta.env.VITE_FACTORY_API_BASE as string | undefined)?.trim() || "";
 const FALLBACK_POLL_MS = 30_000;
@@ -16,7 +17,9 @@ export interface FactoryController {
   state: FactoryState;
   connection: ConnectionStatus;
   missions: FactoryMissionSummary[];
-  missionConnection: ConnectionStatus;
+  missionConnection: MissionConnectionStatus;
+  authenticateMissions: (password: string) => Promise<boolean>;
+  logoutMissions: () => Promise<void>;
   approveDock: () => void;
   resetDemo: () => void;
 }
@@ -94,7 +97,7 @@ export function useFactoryState(): FactoryController {
     API_BASE ? "offline" : "mock",
   );
   const [missions, setMissions] = useState<FactoryMissionSummary[]>([]);
-  const [missionConnection, setMissionConnection] = useState<ConnectionStatus>(
+  const [missionConnection, setMissionConnection] = useState<MissionConnectionStatus>(
     API_BASE ? "offline" : "mock",
   );
   const lastLive = useRef<FactoryState | null>(null);
@@ -132,25 +135,68 @@ export function useFactoryState(): FactoryController {
     }
   }, []);
 
-  const pollMissions = useCallback(async () => {
-    if (!API_BASE) return;
+  const pollMissions = useCallback(async (): Promise<boolean> => {
+    if (!API_BASE) return false;
     missionAbortRef.current?.abort();
     const ac = new AbortController();
     missionAbortRef.current = ac;
     try {
       const response = await fetch(`${API_BASE}/api/missions?limit=8`, {
         headers: { Accept: "application/json" },
+        credentials: "include",
         signal: ac.signal,
       });
+      if (response.status === 401) {
+        lastMissions.current = [];
+        setMissions([]);
+        setMissionConnection("locked");
+        return false;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const current = parseMissions(await response.json());
       lastMissions.current = current;
       setMissions(current);
       setMissionConnection("live");
+      return true;
     } catch (error) {
-      if ((error as Error).name === "AbortError") return;
+      if ((error as Error).name === "AbortError") return false;
       setMissionConnection("offline");
       setMissions(lastMissions.current);
+      return false;
+    }
+  }, []);
+
+  const authenticateMissions = useCallback(async (password: string): Promise<boolean> => {
+    if (!API_BASE) return false;
+    try {
+      const response = await fetch(`${API_BASE}/api/missions/session`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        credentials: "include",
+        body: JSON.stringify({ password }),
+      });
+      if (!response.ok) return false;
+      return await pollMissions();
+    } catch {
+      setMissionConnection("offline");
+      return false;
+    }
+  }, [pollMissions]);
+
+  const logoutMissions = useCallback(async (): Promise<void> => {
+    if (!API_BASE) return;
+    try {
+      await fetch(`${API_BASE}/api/missions/session/logout`, {
+        method: "POST",
+        credentials: "include",
+      }).catch(() => undefined);
+    } finally {
+      lastMissions.current = [];
+      setMissions([]);
+      setMissionConnection("locked");
     }
   }, []);
 
@@ -218,5 +264,14 @@ export function useFactoryState(): FactoryController {
     }
   }, [poll]);
 
-  return { state, connection, missions, missionConnection, approveDock, resetDemo };
+  return {
+    state,
+    connection,
+    missions,
+    missionConnection,
+    authenticateMissions,
+    logoutMissions,
+    approveDock,
+    resetDemo,
+  };
 }

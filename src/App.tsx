@@ -23,7 +23,16 @@ function focusTrigger(selector: string): void {
 }
 
 export default function App(): ReactElement {
-  const { state, connection, missions, missionConnection, approveDock, resetDemo } = useFactoryState();
+  const {
+    state,
+    connection,
+    missions,
+    missionConnection,
+    authenticateMissions,
+    logoutMissions,
+    approveDock,
+    resetDemo,
+  } = useFactoryState();
   const [selectedId, setSelectedId] = useState<StationId | null>(null);
   const [openWorkshop, setOpenWorkshop] = useState<WorkshopId | null>(null);
   const [isPaused, setIsPaused] = useState(false);
@@ -105,7 +114,12 @@ export default function App(): ReactElement {
           reduced={reduced}
         />
 
-        <MissionPanel missions={missions} connection={missionConnection} />
+        <MissionPanel
+          missions={missions}
+          connection={missionConnection}
+          onAuthenticate={authenticateMissions}
+          onLogout={logoutMissions}
+        />
 
         <div className="mt-8 grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start">
           <WorkshopPanel

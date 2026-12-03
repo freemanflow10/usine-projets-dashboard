@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { MissionSessions } from "./missionSessions.ts";
 
 const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{32,256}$/;
 const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -23,6 +24,7 @@ export interface RuntimeMissionSummary {
 export interface RuntimeMissionsConfig {
   runtimeBaseUrl: URL;
   token: string;
+  loginPassword: string;
   allowedOrigins: ReadonlySet<string>;
 }
 
@@ -43,6 +45,11 @@ export function readRuntimeMissionsConfig(
   const token = environment.FACTORY_MISSIONS_READ_TOKEN?.trim() ?? "";
   if (!TOKEN_PATTERN.test(token)) {
     throw new Error("Le relais des missions exige un jeton runtime valide.");
+  }
+
+  const loginPassword = environment.FACTORY_MISSIONS_LOGIN_PASSWORD?.trim() ?? "";
+  if (Buffer.byteLength(loginPassword) < 32 || Buffer.byteLength(loginPassword) > 256) {
+    throw new Error("Le relais des missions exige un mot de passe local aléatoire de 32 à 256 octets.");
   }
 
   const rawBaseUrl = environment.FACTORY_MISSIONS_READ_BASE_URL?.trim() || "http://127.0.0.1:8791";
@@ -69,13 +76,14 @@ export function readRuntimeMissionsConfig(
     throw new Error("Le relais des missions exige des origines locales exactes et uniques.");
   }
 
-  return { runtimeBaseUrl, token, allowedOrigins: new Set(allowedOrigins) };
+  return { runtimeBaseUrl, token, loginPassword, allowedOrigins: new Set(allowedOrigins) };
 }
 
 export async function proxyRuntimeMissions(
   request: IncomingMessage,
   response: ServerResponse,
   configuration: RuntimeMissionsConfig,
+  sessions: MissionSessions,
 ): Promise<void> {
   const requestOrigin = request.headers.origin;
   const allowedOrigin = typeof requestOrigin === "string"
@@ -90,9 +98,13 @@ export async function proxyRuntimeMissions(
   if (request.method === "OPTIONS") {
     response.writeHead(204, missionHeaders(allowedOrigin, {
       "Access-Control-Allow-Methods": "GET, OPTIONS",
-      "Access-Control-Allow-Headers": "Accept",
+      "Access-Control-Allow-Headers": "Accept, Content-Type",
     }));
     response.end();
+    return;
+  }
+  if (!sessions.authenticate(request.headers.cookie)) {
+    sendJson(response, 401, { error: { code: "MISSIONS_AUTH_REQUIRED" } }, allowedOrigin);
     return;
   }
   if (request.method !== "GET") {
@@ -241,6 +253,7 @@ function missionHeaders(origin: string, extra: Record<string, string> = {}): Rec
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Credentials": "true",
     "Vary": "Origin",
     ...extra,
   };

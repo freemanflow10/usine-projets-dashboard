@@ -1,11 +1,14 @@
-import type { ReactElement } from "react";
-import { Activity, CheckCircle2, Clock3, ListTodo } from "lucide-react";
-import type { ConnectionStatus } from "../../hooks/useFactoryState";
+import { useState } from "react";
+import type { FormEvent, ReactElement } from "react";
+import { Activity, CheckCircle2, Clock3, ListTodo, LockKeyhole, LogOut } from "lucide-react";
+import type { MissionConnectionStatus } from "../../hooks/useFactoryState";
 import type { FactoryMissionSummary, MissionStatus } from "../../types/factory";
 
 interface MissionPanelProps {
   missions: FactoryMissionSummary[];
-  connection: ConnectionStatus;
+  connection: MissionConnectionStatus;
+  onAuthenticate: (password: string) => Promise<boolean>;
+  onLogout: () => Promise<void>;
 }
 
 const STATUS_META: Record<MissionStatus, { label: string; style: string }> = {
@@ -24,15 +27,36 @@ function formatUpdatedAt(value: string): string {
   return new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
-function connectionLabel(connection: ConnectionStatus): string {
+function connectionLabel(connection: MissionConnectionStatus): string {
   if (connection === "live") return "Lecture en direct";
   if (connection === "offline") return "Runner indisponible";
+  if (connection === "locked") return "Accès verrouillé";
   return "Maquette";
 }
 
-export default function MissionPanel({ missions, connection }: MissionPanelProps): ReactElement {
+function connectionIcon(connection: MissionConnectionStatus): ReactElement {
+  switch (connection) {
+    case "live": return <Activity aria-hidden="true" className="h-3.5 w-3.5" />;
+    case "offline": return <Clock3 aria-hidden="true" className="h-3.5 w-3.5" />;
+    case "locked": return <LockKeyhole aria-hidden="true" className="h-3.5 w-3.5" />;
+    case "mock": return <ListTodo aria-hidden="true" className="h-3.5 w-3.5" />;
+  }
+}
+
+export default function MissionPanel({ missions, connection, onAuthenticate, onLogout }: MissionPanelProps): ReactElement {
+  const [loginError, setLoginError] = useState(false);
   const runningCount = missions.filter((mission) => mission.status === "running").length;
-  const Icon = connection === "live" ? Activity : connection === "offline" ? Clock3 : ListTodo;
+
+  async function handleLogin(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const password = new FormData(form).get("password");
+    form.reset();
+    setLoginError(false);
+    if (typeof password !== "string" || !(await onAuthenticate(password))) {
+      setLoginError(true);
+    }
+  }
 
   return (
     <section aria-labelledby="missions-title" className="mt-6 rounded-2xl border border-factory-line/80 bg-factory-card/80 p-4 shadow-panel sm:p-5">
@@ -41,22 +65,66 @@ export default function MissionPanel({ missions, connection }: MissionPanelProps
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-factory-acc">Exécution</p>
           <h2 id="missions-title" className="mt-1 text-lg font-semibold text-white">Missions récentes</h2>
         </div>
-        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium ${connection === "live" ? "border-factory-ok/25 bg-factory-ok/10 text-factory-ok" : "border-white/10 bg-white/[0.035] text-factory-mut"}`}>
-          <Icon aria-hidden="true" className="h-3.5 w-3.5" />
-          {connectionLabel(connection)}
-        </span>
+        <div className="flex items-center gap-2">
+          {connection === "live" ? (
+            <button
+              type="button"
+              onClick={() => void onLogout()}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-white/10 px-2.5 text-xs text-factory-mut transition hover:border-white/20 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-factory-cyan"
+            >
+              <LogOut aria-hidden="true" className="h-3.5 w-3.5" />
+              Verrouiller
+            </button>
+          ) : null}
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium ${connection === "live" ? "border-factory-ok/25 bg-factory-ok/10 text-factory-ok" : "border-white/10 bg-white/[0.035] text-factory-mut"}`}>
+            {connectionIcon(connection)}
+            {connectionLabel(connection)}
+          </span>
+        </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap gap-2 text-xs text-factory-mut">
-        <span className="rounded-lg border border-white/[0.07] bg-black/15 px-3 py-2">
-          {missions.length} mission{missions.length === 1 ? "" : "s"} autorisée{missions.length === 1 ? "" : "s"}
-        </span>
-        <span className="rounded-lg border border-white/[0.07] bg-black/15 px-3 py-2">
-          {runningCount} en cours
-        </span>
-      </div>
+      {connection !== "locked" ? (
+        <div className="mt-4 flex flex-wrap gap-2 text-xs text-factory-mut">
+          <span className="rounded-lg border border-white/[0.07] bg-black/15 px-3 py-2">
+            {missions.length} mission{missions.length === 1 ? "" : "s"} autorisée{missions.length === 1 ? "" : "s"}
+          </span>
+          <span className="rounded-lg border border-white/[0.07] bg-black/15 px-3 py-2">
+            {runningCount} en cours
+          </span>
+        </div>
+      ) : null}
 
-      {missions.length === 0 ? (
+      {connection === "locked" ? (
+        <form onSubmit={handleLogin} className="mt-4 rounded-xl border border-factory-line px-4 py-4">
+          <label htmlFor="mission-read-password" className="block text-sm font-medium text-white">
+            Secret de lecture du cockpit
+          </label>
+          <p className="mt-1 text-xs text-factory-mut">
+            Le mot de passe reste côté serveur; le navigateur reçoit uniquement une session temporaire.
+          </p>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input
+              id="mission-read-password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              required
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-white/15 bg-black/20 px-3 text-sm text-white placeholder:text-factory-mut focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-factory-cyan"
+            />
+            <button
+              type="submit"
+              className="min-h-11 rounded-lg bg-factory-cyan px-4 text-sm font-semibold text-slate-950 transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              Ouvrir la lecture
+            </button>
+          </div>
+          {loginError ? (
+            <p role="alert" className="mt-2 text-sm text-factory-bad">
+              Accès refusé. Vérifiez le secret configuré sur le serveur local.
+            </p>
+          ) : null}
+        </form>
+      ) : missions.length === 0 ? (
         <p className="mt-4 rounded-xl border border-dashed border-factory-line px-4 py-5 text-sm text-factory-mut">
           {connection === "live"
             ? "Aucune mission dans les projets autorisés."
