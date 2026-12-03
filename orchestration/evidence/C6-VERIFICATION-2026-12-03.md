@@ -109,3 +109,25 @@ La projection C6 actuelle expose seulement `missionId`, `projectId`, `title`, `s
 ### Enregistrement Git
 
 - Commit local du code et des preuves : `b344fce46b4f6b70e80680b8a07dfdc0864ac917` (parent/base C6 : `73798adbc5db43797e1f7360401a9985ed2eea9c`). Aucun push ni publication. Le nouveau HEAD qui inclut cette ligne de reçu est consigné sur la carte Notion C6.
+
+## Reprise des critères interruption/preuve — prévol du 2026-12-03
+
+Prévol effectué depuis C6 `6a9667092e66478f8f7e484dc1491af043ab6f4c`; worktree propre. C4 lu en lecture seule à `e8170c8f15c1407150a42acab3f31c85fa675ebb`; son worktree est resté propre et inchangé.
+
+### Constat de compatibilité
+
+- Le backend C6 ne route que `GET /api/missions` et reçoit du runtime `GET /v1/missions`; il valide `cockpitContractVersion: 1` et projette une liste compacte. Il n'existe dans ce dépôt ni route C6 de détail par mission, ni lecture d'événements ou tentatives. Voir `server/factoryState.ts` et `server/runtimeMissions.ts`.
+- C4 décrit `list_task_events`, `list_task_attempts` et `get_task` comme outils MCP. Les types réels `TaskEvent` et `PublicTask` contiennent les champs nécessaires; le scénario C4 de `tests/service-deliverable.test.ts` produit et vérifie `task.interrupted`, `task.requeued`, puis l'essai terminal. C4 n'expose cependant pas de route HTTP runtime pour ces détails au consommateur C6. Une fixture du mock C6 ne prouverait donc pas une reprise issue de la source runtime.
+- Le runtime expose `deliverableCommit` et `reviewFiles` dans `PublicTask`; la liste C6 les élimine. C4 laisse explicitement les permissions du futur cockpit à définir. Le mot de passe C6 actuel ouvre une session générale, sans identité ni permission propre au projet. Il n'y a pas de référence canonique de dépôt configurée pour transformer un commit en lien sûr.
+
+### Extension minimale proposée (contrat v2, non implémentée)
+
+1. Préserver `/v1/missions`, `/api/missions` et le rendu v1 sans changement. Ajouter une lecture de détail explicitement versionnée, par exemple `GET /v2/missions/{missionId}/cockpit`, strictement en lecture seule; le relais C6 correspondant doit être une route distincte et ne jamais faire de repli silencieux vers v1.
+2. Autoriser les projets par une allowlist serveur explicite `projectId → repositoryId + origine canonique HTTPS`. Le endpoint vérifie l'autorisation avant la lecture et revalide que le `projectId` runtime correspond à la mission demandée; il renvoie 404 pour mission absente ou non autorisée. Avec la session actuelle, cette règle autorise explicitement l'ensemble configuré à tout détenteur du mot de passe partagé; une permission distincte par personne nécessiterait aussi une identité utilisateur, absente aujourd'hui.
+3. V2 ne renvoie que le résumé nécessaire, une `recoveryEvidence` compacte calculée sur les événements durables (`task.interrupted` et `task.requeued`, avec leurs IDs, timestamps et `attemptId`), et un `proofRef` `{ repositoryId, commitSha }` quand `deliverableCommit` existe. Si l'événement est absent, l'historique indisponible/tronqué ou l'association d'essai non démontrable, renvoyer `unknown`, jamais déduire la reprise de `status=retrying/running`.
+4. C6 ne construit un lien qu'à partir du `repositoryId` autorisé et de l'origine canonique configurée côté serveur, après validation stricte du SHA. Aucun `href` arbitraire fourni par le runtime, chemin local, `reviewFiles`, prompt, message d'erreur détaillé, résultat ni secret n'est renvoyé au navigateur. Le lien mène au commit canonique; l'accès au dépôt reste soumis aux droits déjà détenus par le navigateur.
+5. Conditions d'acceptation : v1 reste byte-shape compatible; projet autorisé + preuve réelle ouvre la destination canonique; autre projet/SHA invalide/URL injection échoue fermé; événement `task.interrupted` absent ou mal corrélé n'affiche jamais « reprise confirmée »; événement réel issu d'une mission synthétique interrompue puis redémarrée est affiché avec ses timestamps; aucun prompt/résultat/chemin local ne figure dans les réponses ou traces navigateur.
+
+### Décision et dépendance
+
+Pas de code ni de faux scénario navigateur ajouté pour ces deux critères : l'implémentation sûre nécessite d'abord une projection v2 fournie par C4 (ou une décision explicite d'ajouter un adaptateur HTTP MCP au périmètre C4), puis une décision d'autorisation par projet et une configuration de dépôt canonique. Ces changements dépassent le worktree C6 autorisé dans cette reprise. La preuve navigateur C6 déjà enregistrée établit seulement le parcours local v1, le stale state et le retour synthétique `retrying → running`; elle ne ferme ni l'événement runtime réel ni la navigation projet→preuve. C6 reste ouvert. Prochaine étape testable : faire approuver/implémenter le contrat runtime v2 côté C4, puis intégrer son endpoint C6 et rejouer les cas positifs/négatifs ci-dessus avec runtime synthétique réel.
