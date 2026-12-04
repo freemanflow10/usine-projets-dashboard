@@ -61,9 +61,7 @@ export default function MissionPanel({
   const [loginError, setLoginError] = useState(false);
   const [expandedMissionId, setExpandedMissionId] = useState<string | null>(null);
   const runningCount = missions.filter((mission) => mission.status === "running").length;
-  const hasVisibleMissionData = missions.length > 0
-    || Object.values(missionDetails).some((detailState) => detailState.detail !== undefined);
-  const canLock = connection === "live" || (connection !== "locked" && hasVisibleMissionData);
+  const canLock = connection !== "locked" && connection !== "mock";
 
   async function handleLogin(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
