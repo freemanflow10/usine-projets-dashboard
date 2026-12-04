@@ -69,3 +69,67 @@ export interface FactoryState {
   stations: Station[];
   flows: ConveyorFlow[];
 }
+
+export type MissionStatus =
+  | "preparing"
+  | "queued"
+  | "running"
+  | "retrying"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface FactoryMissionSummary {
+  missionId: string;
+  projectId: string;
+  title: string;
+  role: "plan" | "execute" | "review";
+  status: MissionStatus;
+  provider: string | null;
+  attemptCount: number;
+  reviewLevel: "none" | "light" | "cross" | "full" | null;
+  updatedAt: string;
+  proofAvailable: boolean;
+}
+
+export interface FactoryMissionAttempt {
+  attemptNo: number;
+  provider: string | null;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface FactoryMissionEvent {
+  id: string;
+  kind: string;
+  createdAt: string;
+  attemptNo: number | null;
+}
+
+export interface FactoryMissionRecoveryEvidence {
+  status: "confirmed" | "requeued" | "unknown";
+  interruptedAt: string | null;
+  requeuedAt: string | null;
+  interruptedAttemptNo: number | null;
+  resumedAttemptNo: number | null;
+  resumedAttemptStatus: "running" | "succeeded" | "failed" | "cancelled" | null;
+  reason?: "history_unavailable" | "history_truncated" | "not_observed";
+}
+
+export interface FactoryMissionProof {
+  repositoryId: string;
+  commitSha: string;
+  href: string;
+}
+
+export interface FactoryMissionDetail {
+  mission: FactoryMissionSummary;
+  consistency: "consistent" | "refreshing";
+  historyAvailable: boolean;
+  historyMayBeTruncated: boolean;
+  attempts: FactoryMissionAttempt[];
+  events: FactoryMissionEvent[];
+  recoveryEvidence: FactoryMissionRecoveryEvidence;
+  proof: FactoryMissionProof | null;
+}

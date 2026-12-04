@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test": "node --test tests/missionPanel.test.mjs tests/missionCatalogState.test.ts server/runtimeMissions.test.ts",
+    "test:server": "node --test server/runtimeMissions.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

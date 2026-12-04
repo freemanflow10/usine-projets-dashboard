@@ -4,20 +4,26 @@
 //
 // Routes :
 //   GET  /api/factory-state  → FactoryState complète (badge LIVE côté front).
-//   POST /api/dock/approve   → feu vert du quai, token Bearer obligatoire.
+//   POST /api/dock/approve   → feu vert du quai, simulation en mémoire.
 //   GET  /healthz            → état de l'endpoint.
 //
 // Variables d'environnement (voir `.env.example`) : NOTION_TOKEN,
 //   NOTION_IDEAS_DB_ID, RECRUTMATCH_API_URL, HCHECK_MAC, HCHECK_HERMES6,
-//   HCHECK_RENDER, HCHECK_ORACLE, APPROVE_TOKEN, FACTORY_PORT.
+//   HCHECK_RENDER, HCHECK_ORACLE, FACTORY_PORT, FACTORY_HOST.
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { FactoryState } from "../src/types/factory.ts";
 import { mockFactoryState } from "../src/data/mockFactoryState.ts";
 import { fetchNotionIdeas, fetchHealthchecks, fetchRecrutMatch } from "./connectors.ts";
+import { createMissionSessions, handleMissionSessionRequest } from "./missionSessions.ts";
+import { proxyRuntimeMissions, readRuntimeMissionsConfig } from "./runtimeMissions.ts";
 
 const PORT = Number(process.env.FACTORY_PORT ?? 8787);
-const TOKEN = process.env.APPROVE_TOKEN?.trim() ?? "";
+const HOST = process.env.FACTORY_HOST?.trim() || "127.0.0.1";
+const RUNTIME_MISSIONS_CONFIG = readRuntimeMissionsConfig(process.env);
+const MISSION_SESSIONS = RUNTIME_MISSIONS_CONFIG === null
+  ? null
+  : createMissionSessions(RUNTIME_MISSIONS_CONFIG.loginPassword);
 
 // Feu vert du quai : mémoire volontaire, le vrai backend persiste en base.
 let quaiApproved = false;
@@ -79,9 +85,8 @@ async function handleFactoryState(res: ServerResponse): Promise<void> {
 }
 
 async function handleApprove(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const auth = req.headers.authorization ?? "";
-  if (!TOKEN || auth !== `Bearer ${TOKEN}`) {
-    return send(res, 401, { error: "Token manquant ou invalide." });
+  if (!isAllowedDashboardOrigin(req.headers.origin)) {
+    return send(res, 403, { error: { code: "LOCAL_APPROVAL_ONLY" } });
   }
   const raw = await readBody(req);
   let body: { stationId?: unknown } = {};
@@ -97,6 +102,25 @@ async function handleApprove(req: IncomingMessage, res: ServerResponse): Promise
   send(res, 200, { ok: true, stationId: "quai", approved: true });
 }
 
+function isAllowedDashboardOrigin(origin: string | string[] | undefined): boolean {
+  if (HOST !== "127.0.0.1" || typeof origin !== "string" || CORS_ORIGIN !== origin) return false;
+  try {
+    const url = new URL(origin);
+    return (
+      url.origin === origin
+      && (url.protocol === "http:" || url.protocol === "https:")
+      && ["localhost", "127.0.0.1"].includes(url.hostname)
+      && url.username === ""
+      && url.password === ""
+      && url.pathname === "/"
+      && url.search === ""
+      && url.hash === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let raw = "";
@@ -108,9 +132,8 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-// CORS : le dashboard vit sur GitHub Pages → origine sans domaine possible.
-// Ajoute `--cors-origin http://localhost:4177` pour resserrer en développement.
-const CORS_ORIGIN = process.env.FACTORY_CORS_ORIGIN?.trim() || "*";
+// Une origine exacte évite d'ouvrir l'API locale à toutes les pages du web.
+const CORS_ORIGIN = process.env.FACTORY_CORS_ORIGIN?.trim() || "http://localhost:4176";
 
 function send(res: ServerResponse, code: number, body: unknown): void {
   res.writeHead(code, {
@@ -127,6 +150,18 @@ const server = createServer((req, res) => {
   void (async () => {
     const url = req.url ?? "/";
     const path = url.split("?")[0] ?? "/";
+    if (path === "/api/missions/session" || path === "/api/missions/session/logout") {
+      if (RUNTIME_MISSIONS_CONFIG === null || MISSION_SESSIONS === null) {
+        return send(res, 503, { error: { code: "MISSIONS_READ_DISABLED" } });
+      }
+      return handleMissionSessionRequest(req, res, RUNTIME_MISSIONS_CONFIG.allowedOrigins, MISSION_SESSIONS);
+    }
+    if (path === "/api/missions" || path === "/api/missions/v2" || path.startsWith("/api/missions/v2/")) {
+      if (RUNTIME_MISSIONS_CONFIG === null || MISSION_SESSIONS === null) {
+        return send(res, 503, { error: { code: "MISSIONS_READ_DISABLED" } });
+      }
+      return proxyRuntimeMissions(req, res, RUNTIME_MISSIONS_CONFIG, MISSION_SESSIONS);
+    }
     if (req.method === "OPTIONS") return send(res, 204, {});
     if (req.method === "GET" && path === "/healthz") return send(res, 200, { ok: true });
     if (req.method === "GET" && path === "/api/factory-state") return handleFactoryState(res);
@@ -135,6 +170,6 @@ const server = createServer((req, res) => {
   })();
 });
 
-server.listen(PORT, () => {
-  console.log(`Usine des projets — API : http://localhost:${PORT}/api/factory-state`);
+server.listen(PORT, HOST, () => {
+  console.log(`Usine des projets — API : http://${HOST}:${PORT}/api/factory-state`);
 });
