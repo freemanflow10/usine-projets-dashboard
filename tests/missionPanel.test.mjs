@@ -28,10 +28,12 @@ function renderPanel(connection) {
 }
 
 test("renders Verrouiller offline without missions, and hides it when locked or mock", () => {
+  const live = renderPanel("live");
   const offline = renderPanel("offline");
   const locked = renderPanel("locked");
   const mock = renderPanel("mock");
 
+  assert.match(live, /<button[^>]*>[\s\S]*?Verrouiller[\s\S]*?<\/button>/);
   assert.match(offline, /<button[^>]*>[\s\S]*?Verrouiller[\s\S]*?<\/button>/);
   assert.doesNotMatch(locked, /Verrouiller/);
   assert.doesNotMatch(mock, /Verrouiller/);
